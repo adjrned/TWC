@@ -336,6 +336,9 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     DWORD mhState;          // module: the bits hidden now; | 0x80000000 refused (see the log)
     // layout 53: the health numbers' size (a user's ask, 2026-11-29)
     float hnSize;           // companion: times NUM_TEXT (0.75-2; 0 = 1)
+    // layout 54: the menus' cover drawn by the game itself (CoverPass; full screen too)
+    DWORD lcOn;             // companion: 1 = while the login runs, the game's frames painted black with what it's doing
+    DWORD lcState;          // module: 0 off, 1 the device's Present ours, 3 refused (see the log)
 };
 #pragma pack(pop)
 
@@ -7516,6 +7519,8 @@ static DWORD g_blWatchUntil;        // Battle.net login: watching the menus afte
 static int g_blStep;                // Battle.net login: 0 waiting for the main menu, 1 Battle.net clicked, 2 at the login screen, 9 done for this game start;
                                     //   then 10 the chat panel's Custom Game, 11 the custom games, 12 the name typed: Alt+J, 13 watching the join, 14 waiting to try again
 static DWORD g_blFirstJoin;         // the first Join's tick (the tries go on for blRetryFor from it)
+static void **g_lcSlot;             // the menus' cover (layout 54): the device vtable's Present slot, while it's ours
+static char g_lcLine[200];          // the menus' cover: the line wanted now (made on the game thread with the rest)
 // -- the boss timers' feed (layout 36) ------------------------------------------------------
 // Every spell's effect goes through the unit's SPELL_EFFECT event (+6b0fc0, thiscall(unit, ability),
 // ret 4: the unit and the player event 0x80323 / 0x80312 checked for listeners, then fired), called from
@@ -7638,7 +7643,7 @@ static void QueueDisplay() {
     static DWORD at;
     DWORD now = GetTickCount();
     bool menuStep = g_shared->blOn && g_blStep != 9 || g_blStep >= 10 && g_blStep <= 14;
-    if (!g_getUi || now - at < (menuStep ? MENU_PASS_MS : 250) || (!g_shared->wsOn && !g_wsApplied && !FpsWork() && LatencyWanted() == g_latSet && !g_shared->uiHide && !g_uiHidden && !g_shared->mhOn && !g_mhHidden && !g_shared->ulOn && !g_ulN && !g_ulModelN && !g_shared->icOn && !g_shared->csrOn && !g_csr[0].sprite && !g_csr[1].sprite && !g_ptOn && !g_shared->fmOn && !g_fmHooked && CountdownWanted() == g_csSet && !g_shared->alOn && !g_alHooked && !g_shared->dmOn && !g_mtHooked && !g_dmPendN && !g_shared->bcOn && !g_bcHooked && !PvWants() && BuffBarScale() == 1 && !g_bbApplied && !g_shared->bbUp && !g_bbUpApplied && !(g_shared->blOn && g_blStep != 9) && !g_blWatchUntil && !(g_blStep >= 10 && g_blStep <= 14)))
+    if (!g_getUi || now - at < (menuStep ? MENU_PASS_MS : 250) || (!g_shared->wsOn && !g_wsApplied && !FpsWork() && LatencyWanted() == g_latSet && !g_shared->uiHide && !g_uiHidden && !g_shared->mhOn && !g_mhHidden && !g_shared->ulOn && !g_ulN && !g_ulModelN && !g_shared->icOn && !g_shared->csrOn && !g_csr[0].sprite && !g_csr[1].sprite && !g_ptOn && !g_shared->fmOn && !g_fmHooked && CountdownWanted() == g_csSet && !g_shared->alOn && !g_alHooked && !g_shared->dmOn && !g_mtHooked && !g_dmPendN && !g_shared->bcOn && !g_bcHooked && !PvWants() && BuffBarScale() == 1 && !g_bbApplied && !g_shared->bbUp && !g_bbUpApplied && !(g_shared->blOn && g_blStep != 9) && !g_blWatchUntil && !(g_blStep >= 10 && g_blStep <= 14) && !g_lcLine[0] && !g_lcSlot))
         return;
     at = now;
     if (Subclass() && !InterlockedExchange(&g_dispQueued, 1))
@@ -7891,6 +7896,232 @@ static void PublishMenus() {
         s->blScreen = 0xFFFFFFFF, s->blWindowed = 2;
     }
 }
+
+// -- the menus' cover, drawn by the game (layout 54) -----------------------------------
+// The companion's cover window can't go over a full screen game (a user's report, 2026-11-29: full
+// screen, no cover). So the module paints it into the game's own frames: the renderer's D3D9 device
+// ([renderer+0x5a0], above) is presented with its vtable's Present (IDirect3DDevice9 slot 17); with that
+// slot ours, each frame on its way to the screen is painted over first: Clear (slot 43) to black over
+// the whole back buffer (the viewport, slots 47 / 48, set to all of it and put back; the scissor test,
+// render state 174, off and put back), then the line's pixels as rects in one more Clear. The line is
+// drawn once per change with GDI into a 1-bit bitmap (a font sized to the back buffer, Get Desc of
+// GetBackBuffer, slots 18 / surface 12) and kept as runs of lit pixels. The slot is shared by every
+// device of d3d9.dll in this process (the game has one); another program's hook already in it is
+// called after ours, and a slot changed since by someone else is left as it is when we go.
+// Only while the login runs (g_blStep 0-14, not 9), in the menus (no game UI), with lcOn, Shift not
+// held, and a step no older than 45 s (a retry's wait excepted): any doubt, no cover.
+#pragma comment(lib, "gdi32.lib")
+static const int DEV_PRESENT = 17, DEV_GET_BACK_BUFFER = 18, DEV_CLEAR = 43, DEV_SET_VIEWPORT = 47, DEV_GET_VIEWPORT = 48,
+    DEV_SET_RENDER_STATE = 57, DEV_GET_RENDER_STATE = 58, SURF_GET_DESC = 12, RS_SCISSOR = 174;
+struct DevViewport { DWORD x, y, w, h; float minZ, maxZ; };
+struct DevRect { LONG x1, y1, x2, y2; };
+typedef HRESULT(__stdcall *PresentFn)(void *, const RECT *, const RECT *, HWND, const void *);
+typedef HRESULT(__stdcall *ClearFn)(void *, DWORD, const DevRect *, DWORD, DWORD, float, DWORD);
+typedef HRESULT(__stdcall *ViewportFn)(void *, DevViewport *);
+typedef HRESULT(__stdcall *SetRsFn)(void *, DWORD, DWORD);
+typedef HRESULT(__stdcall *GetRsFn)(void *, DWORD, DWORD *);
+typedef HRESULT(__stdcall *BackBufferFn)(void *, UINT, UINT, DWORD, void **);
+typedef HRESULT(__stdcall *SurfDescFn)(void *, DWORD *);
+typedef ULONG(__stdcall *ReleaseFn)(void *);
+static PresentFn g_lcPresent;       // what was in it
+static bool g_lcBad;
+static DWORD g_lcStateAt, g_lcStateKey = 0xFFFFFFFF;    // the login's step and since when (the 45 s)
+static DWORD g_lcFrames;            // frames painted over (the log's first ones)
+static const int LC_RECTS = 6000;
+static DevRect g_lcRects[LC_RECTS];
+static int g_lcRectN;
+static char g_lcText[200];          // the line the rects are of
+static int g_lcW, g_lcH;            // and the back buffer size they're for
+static float g_lcProgress;          // 0..1, the bar under it
+
+// the cover's line for the login's state now, "" = no cover (on the game thread: LoginPass)
+static void CoverLine(char *out, size_t n) {
+    Shared *s = g_shared;
+    out[0] = 0;
+    if (!s->lcOn || !s->blOn || g_blStep == 9 || GameUi() || (GetAsyncKeyState(VK_SHIFT) & 0x8000))
+        return;
+    DWORD st = s->blState, key = st | s->blTries << 8, now = GetTickCount();
+    if (key != g_lcStateKey)
+        g_lcStateKey = key, g_lcStateAt = now;
+    if (st != 9 && now - g_lcStateAt > 45000)
+        return;                                         // nothing moving: the menus seen
+    s->blGame[sizeof(s->blGame) - 1] = 0, s->blAccount[sizeof(s->blAccount) - 1] = 0;
+    switch (st) {
+    case 0: strcpy_s(out, n, "Starting..."), g_lcProgress = 0.05f; break;
+    case 1: strcpy_s(out, n, "Connecting to Battle.net..."), g_lcProgress = 0.2f; break;
+    case 2: sprintf_s(out, n, "Logging in%s%s...", s->blAccount[0] ? " as " : "", s->blAccount), g_lcProgress = 0.35f; break;
+    case 3:
+        if (s->blAfter && s->blGame[0])
+            sprintf_s(out, n, "Logged in - joining '%s'...", s->blGame), g_lcProgress = 0.55f;
+        break;
+    case 7: sprintf_s(out, n, "Joining '%s'...", s->blGame), g_lcProgress = 0.8f; break;
+    case 9: sprintf_s(out, n, "'%s' isn't there yet - trying again (try %lu)\n%s\nHold Shift to stop", s->blGame, s->blTries + 1, s->blWhy), g_lcProgress = 0.8f; break;
+    }
+}
+// the line's lit pixels as runs (rects), for a w x h back buffer: true when made
+static bool CoverRaster(const char *text, int w, int h) {
+    g_lcRectN = 0;
+    wchar_t wt[200];
+    if (!MultiByteToWideChar(CP_UTF8, 0, text, -1, wt, 200))
+        return false;
+    int bw = w * 9 / 10, bh = h / 5, px = h / 26 < 12 ? 12 : h / 26;
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc)
+        return false;
+    struct { BITMAPINFOHEADER h; RGBQUAD pal[2]; } bi = {};
+    bi.h.biSize = sizeof(bi.h), bi.h.biWidth = bw, bi.h.biHeight = -bh, bi.h.biPlanes = 1, bi.h.biBitCount = 1;
+    bi.pal[1].rgbRed = bi.pal[1].rgbGreen = bi.pal[1].rgbBlue = 255;
+    void *bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(dc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HFONT font = CreateFontW(-px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY,
+                             DEFAULT_PITCH, L"Segoe UI");
+    bool ok = bmp && bits && font;
+    if (ok) {
+        HGDIOBJ ob = SelectObject(dc, bmp), of = SelectObject(dc, font);
+        RECT r = { 0, 0, bw, bh };
+        PatBlt(dc, 0, 0, bw, bh, BLACKNESS);
+        SetBkMode(dc, TRANSPARENT), SetTextColor(dc, RGB(255, 255, 255));
+        DrawTextW(dc, wt, -1, &r, DT_CENTER | DT_VCENTER | DT_NOPREFIX | DT_WORDBREAK);
+        GdiFlush();
+        int stride = ((bw + 31) / 32) * 4, ox = (w - bw) / 2, oy = h / 2 - bh / 2;
+        const BYTE *b = (const BYTE *)bits;
+        for (int y = 0; y < bh && g_lcRectN < LC_RECTS; y++) {
+            const BYTE *row = b + y * stride;
+            for (int x = 0; x < bw && g_lcRectN < LC_RECTS;) {
+                if (!(row[x >> 3] & (0x80 >> (x & 7)))) { x++; continue; }
+                int x0 = x;
+                while (x < bw && (row[x >> 3] & (0x80 >> (x & 7))))
+                    x++;
+                g_lcRects[g_lcRectN++] = { ox + x0, oy + y, ox + x, oy + y + 1 };
+            }
+        }
+        SelectObject(dc, of), SelectObject(dc, ob);
+    }
+    if (font)
+        DeleteObject(font);
+    if (bmp)
+        DeleteObject(bmp);
+    DeleteDC(dc);
+    return ok;
+}
+// paint the cover over this frame
+static void CoverPaint(void *dev) {
+    void **vt = *(void ***)dev;
+    void *bb = nullptr;
+    DWORD desc[8] = {};
+    if (((BackBufferFn)vt[DEV_GET_BACK_BUFFER])(dev, 0, 0, 0, &bb) != 0 || !bb)
+        return;
+    HRESULT hr = ((SurfDescFn)(*(void ***)bb)[SURF_GET_DESC])(bb, desc);
+    ((ReleaseFn)(*(void ***)bb)[2])(bb);
+    int w = (int)desc[6], h = (int)desc[7];             // D3DSURFACE_DESC: Width +24, Height +28
+    if (hr != 0 || w < 64 || h < 64)
+        return;
+    if (strcmp(g_lcText, g_lcLine) || w != g_lcW || h != g_lcH) {
+        strcpy_s(g_lcText, g_lcLine), g_lcW = w, g_lcH = h;
+        if (!CoverRaster(g_lcText, w, h))
+            g_lcRectN = 0;
+    }
+    DevViewport vp = {}, full = { 0, 0, (DWORD)w, (DWORD)h, 0, 1 };
+    DWORD scissor = 0;
+    bool haveVp = ((ViewportFn)vt[DEV_GET_VIEWPORT])(dev, &vp) == 0, haveRs = ((GetRsFn)vt[DEV_GET_RENDER_STATE])(dev, RS_SCISSOR, &scissor) == 0;
+    ((ViewportFn)vt[DEV_SET_VIEWPORT])(dev, &full);
+    if (haveRs && scissor)
+        ((SetRsFn)vt[DEV_SET_RENDER_STATE])(dev, RS_SCISSOR, 0);
+    ClearFn clear = (ClearFn)vt[DEV_CLEAR];
+    clear(dev, 0, nullptr, 1, 0xFF000000, 1, 0);                    // D3DCLEAR_TARGET
+    if (g_lcRectN)
+        clear(dev, g_lcRectN, g_lcRects, 1, 0xFFE8E8E8, 1, 0);
+    // the bar under it: its track, then how far along
+    int bx = w / 3, by = h / 2 + h / 10, bwid = w / 3, bht = h / 200 < 3 ? 3 : h / 200;
+    DevRect track = { bx, by, bx + bwid, by + bht }, done = { bx, by, bx + (LONG)(bwid * g_lcProgress), by + bht };
+    clear(dev, 1, &track, 1, 0xFF303030, 1, 0);
+    clear(dev, 1, &done, 1, 0xFFF5A623, 1, 0);
+    if (haveVp)
+        ((ViewportFn)vt[DEV_SET_VIEWPORT])(dev, &vp);
+    if (haveRs && scissor)
+        ((SetRsFn)vt[DEV_SET_RENDER_STATE])(dev, RS_SCISSOR, scissor);
+    if (g_lcFrames++ == 0)
+        Log("menus' cover: the first frame painted over (%dx%d, '%s', %d rects)", w, h, g_lcText, g_lcRectN);
+}
+static HRESULT __stdcall CoverPresent(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty) {
+    if (g_lcLine[0] && !g_lcBad) {
+        __try {
+            CoverPaint(dev);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            g_lcBad = true, g_shared->lcState = 3;
+            Log("menus' cover: painting faulted: no more cover");
+        }
+    }
+    return g_lcPresent(dev, src, dst, wnd, dirty);
+}
+// the Present slot ours (on) or back (off); true when it's as asked
+static bool CoverHook(bool on) {
+    if (on == (g_lcSlot != nullptr))
+        return true;
+    if (!on) {
+        if (*g_lcSlot == (void *)CoverPresent) {
+            WriteCode((BYTE *)g_lcSlot, (const BYTE *)&g_lcPresent, 4);
+            Log("menus' cover: the device's Present is the game's again");
+        } else
+            Log("menus' cover: the device's Present was changed by someone else since: left as it is");
+        g_lcSlot = nullptr;
+        return true;
+    }
+    BYTE *r = Renderer();
+    void *dev = r ? *(void **)(r + R_DEVICE) : nullptr;
+    if (!dev || !PageIs(dev, READ))
+        return false;                                   // no device yet: the next pass
+    void **slot = *(void ***)dev + DEV_PRESENT;
+    if (!PageIs(slot, READ) || !PageIs(*slot, EXEC)) {
+        g_lcBad = true, g_shared->lcState = 3;
+        Log("menus' cover: the device %p's Present slot %p doesn't check out: no cover", dev, slot);
+        return false;
+    }
+    g_lcPresent = (PresentFn)*slot;
+    void *mine = (void *)CoverPresent;
+    if (!WriteCode((BYTE *)slot, (const BYTE *)&mine, 4)) {
+        g_lcBad = true, g_shared->lcState = 3;
+        Log("menus' cover: the Present slot couldn't be written: no cover");
+        return false;
+    }
+    g_lcSlot = slot;
+    HMODULE m = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)g_lcPresent, &m);
+    char name[MAX_PATH] = "";
+    if (m)
+        GetModuleFileNameA(m, name, MAX_PATH);
+    Log("menus' cover: the device %p's Present (slot %p, was %p in %s) is ours", dev, slot, g_lcPresent, name[0] ? strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name : "?");
+    return true;
+}
+// on unload (the game thread): no line, the slot given back
+static void CoverOff() {
+    g_lcLine[0] = 0;
+    __try {
+        CoverHook(false);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_lcSlot = nullptr;
+    }
+}
+// on the game thread (LoginPass): the line wanted now, the hook in while one is
+static void CoverPass() {
+    if (g_lcBad)
+        return;
+    char line[sizeof(g_lcLine)];
+    CoverLine(line, sizeof(line));
+    strcpy_s(g_lcLine, line);                           // (the same thread as Present: no tearing)
+    __try {
+        if (line[0] && CoverHook(true))
+            g_shared->lcState = 1;
+        else if (!line[0]) {
+            if (g_lcSlot && (g_blStep == 9 || !g_shared->lcOn))
+                CoverHook(false);                       // the login done (or the cover off): the game's Present again
+            g_shared->lcState = g_lcSlot ? 1 : 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_lcBad = true, g_shared->lcState = 3;
+        Log("menus' cover: hooking the device faulted: no cover");
+    }
+}
 // after Join: the lobby, the game's message (tried again), or nothing (left to you)
 static void JoinWatch(DWORD now) {
     Shared *s = g_shared;
@@ -8021,6 +8252,7 @@ static void LoginPass() {
     Shared *s = g_shared;
     LoginWatch();
     PublishMenus();
+    CoverPass();
     if (!bad && g_blStep >= 10 && g_blStep <= 14)
         return AfterLoginPass();
     if (bad || g_blStep == 9)
@@ -8792,12 +9024,14 @@ static bool LiveModuleThere(const Shared *s) {
 static void SwitchesOff() {
     Shared *s = g_shared;
     s->hbOn = s->hcOn = s->wsOn = s->fpsOn = s->latOn = s->uiHide = s->itOn = s->hnOn = s->mbOn = s->prOn = s->tmWant = s->scHeld = s->ulOn = s->ttOn = s->fmOn = s->csOn = s->alOn = s->pingOn = s->hrWant = 0;
-    s->bbScale = 0, s->blOn = 0, s->utOn = 0, s->dmOn = 0, s->bbUp = 0, s->csrOn = 0, s->icOn = 0, s->mhOn = 0;
+    s->bbScale = 0, s->blOn = 0, s->utOn = 0, s->dmOn = 0, s->bbUp = 0, s->csrOn = 0, s->icOn = 0, s->mhOn = 0, s->lcOn = 0;
     SecureZeroMemory(s->blPassword, sizeof(s->blPassword));
     s->qcUntil = 0;
     s->qkOn = 0, s->qkState = s->qkState == 3 ? 3 : 0;
 }
+static void CoverOff();
 static void RestoreAll() {
+    CoverOff();
     SwapTargetEnter(false);
     if (g_portraitSlot)
         SwapPortrait(false);
@@ -9106,7 +9340,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         ZeroMemory(g_shared, sizeof(Shared));
         g_shared->magic = 'TWC1';
-        g_shared->layout = 53;
+        g_shared->layout = 54;
         g_shared->stamp = ((IMAGE_NT_HEADERS *)((BYTE *)inst + ((IMAGE_DOS_HEADER *)inst)->e_lfanew))->FileHeader.TimeDateStamp;
         sprintf_s(name, "Local\\TWC_GameQc_%lu", GetCurrentProcessId());
         g_wake = CreateEventA(nullptr, FALSE, FALSE, name);

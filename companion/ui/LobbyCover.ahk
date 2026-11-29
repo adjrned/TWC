@@ -4,7 +4,9 @@
 ;  joins (Battle.net login, layout 51), a black cover over the game's window
 ;  says what it's doing ("Logging in as ...", "Joining 'TWRPG' ...", "'TWRPG'
 ;  isn't there yet: trying again"), so the menus going by are never seen; it
-;  goes the moment the lobby is up or a step stops (left to you). Only over a
+;  goes the moment the lobby is up or a step stops (left to you). Since layout
+;  54 the game module draws it in the game's own frames (full screen too:
+;  CoverPass) and this window is only for an older module. Only over a
 ;  game in a window (windowed or windowed full screen: a window over a full
 ;  screen game would knock it out of full screen) and while it's the window in
 ;  front; it never takes the focus or a click (the module's keys and clicks go
@@ -30,8 +32,8 @@ class LobbyCover {
     ; -> the cover's line for the module's state, "" = no cover
     line(v) {
         b := this.login
-        if !b.enabled || !this.enabled || NumGet(v, Shm.layout, "uint") < 51
-            return ""
+        if !b.enabled || !this.enabled || NumGet(v, Shm.layout, "uint") < 51 || NumGet(v, Shm.layout, "uint") >= 54
+            return ""                               ; (a layout 54 module draws the cover in the game itself: full screen too)
         if NumGet(v, Shm.blWindowed, "uint") != 1 || NumGet(v, Shm.blScreen, "uint") = 0xFFFFFFFF
             return ""                               ; full screen (or not known yet), or no menus (in a game)
         st := NumGet(v, Shm.blState, "uint"), game := StrGet(v + Shm.blGame, 32, "UTF-8")
@@ -77,6 +79,8 @@ class LobbyCover {
         w := said != "?" ? said
             : !this.enabled ? "the cover is off (Battle.net Login > Options)"
             : NumGet(v, Shm.layout, "uint") < 51 ? "the game has an older module (layout " NumGet(v, Shm.layout, "uint") "): restart the game"
+            : NumGet(v, Shm.layout, "uint") >= 54 ? (NumGet(v, Shm.lcState, "uint") = 3 ? "the game module refused to draw it (twc-game.log 'menus' cover')"
+                : "drawn by the game itself (state " NumGet(v, Shm.lcState, "uint") ")")
             : NumGet(v, Shm.blWindowed, "uint") = 0 ? "the game is full screen (the cover is only for a game in a window: -window or -nativefullscr)"
             : NumGet(v, Shm.blWindowed, "uint") = 2 ? "the game's window kind isn't known yet"
             : NumGet(v, Shm.blScreen, "uint") = 0xFFFFFFFF ? "the module can't see the menus' screen (see twc-game.log 'into the lobby')"

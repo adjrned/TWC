@@ -243,6 +243,8 @@ class BattleNetLoginEngine {
             NumPut("uint", this.customGames ? 1 : 0, v, Shm.blAfter), StrPut(SubStr(this.game, 1, 31), v + Shm.blGame, 32, "UTF-8")
         if NumGet(v, Shm.layout, "uint") >= 51
             NumPut("uint", Round(this.retry * 1000), v, Shm.blRetry), NumPut("uint", Round(this.retryFor * 60000), v, Shm.blRetryFor)
+        if NumGet(v, Shm.layout, "uint") >= 54                  ; the menus' cover drawn by the game (full screen too)
+            NumPut("uint", this.enabled && Integer(Ini(this.section, "cover", 1)) ? 1 : 0, v, Shm.lcOn)
         if NumGet(v, Shm.blState, "uint") != 2 || !this.enabled
             return this.answered := 0               ; not asking now: the next ask (a new game start too) is answered again
         seq := NumGet(v, Shm.blSeq, "int")

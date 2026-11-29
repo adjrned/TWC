@@ -187,6 +187,14 @@ TwcModuleRun() {
     NumPut("uint", 16, v, Shm.blScreen), NumPut("uint", 8, v, Shm.blState), joinCover.why(v, ""), w4 := joinCover.lastWhy
     TwcCheck(InStr(w1, "full screen") && InStr(w2, "older module (layout 50)") && InStr(w3, "can't see the menus") && w4 = w3,
         "no cover, why: '" w1 "' / '" w2 "' / '" w3 "'; nothing said once the login is done")
+    ; layout 54: the module draws it (full screen too): the switch pushed, the companion's window never shown for it
+    NumPut("uint", 54, v, Shm.layout), NumPut("uint", 2, v, Shm.blState), NumPut("uint", 0, v, Shm.blWindowed)
+    bnetLogin.tick(), lc1 := NumGet(v, Shm.lcOn, "uint"), win54 := joinCover.line(v)
+    joinCover.setEnabled(0), bnetLogin.tick(), lc0 := NumGet(v, Shm.lcOn, "uint"), joinCover.setEnabled(1)
+    joinCover.lastWhy := "", joinCover.why(v, ""), w5 := joinCover.lastWhy
+    TwcCheck(lc1 = 1 && lc0 = 0 && win54 = "" && InStr(w5, "drawn by the game itself"),
+        "a layout 54 module: the cover switch pushed (" lc1 ", off " lc0 "), drawn by the game, not the companion's window ('" w5 "')")
+    NumPut("uint", 51, v, Shm.layout)
     bnetLogin.setRetry(3), bnetLogin.setRetryFor(10), NumPut("uint", 3, v, Shm.blState), NumPut("uint", 32, v, Shm.layout)
     ; W3L: found in the game's folders (or their parent) and remembered; never started here
     w3dir := A_Temp "\twc-check-w3l", DirCreate(w3dir "\Game"), FileOpen(w3dir "\w3l.exe", "w").Close()

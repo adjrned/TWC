@@ -507,7 +507,7 @@ BattleNetLoginDialog() {
     OptSlider(d, "For up to (min)", (*) => bnetLogin.retryFor, (v) => (IsNumber(v) && (bnetLogin.setRetryFor(Round(Min(Max(v + 0, 1), 60))), true)), 1, 60, 1)
     OptNote(d, "If the game isn't there yet (or is full), its message is closed and the join tried again every so many seconds (0 = once only). Hold Shift to stop.")
     OptToggle(d, "Cover the menus on the way", joinCover.enabled, (v) => joinCover.setEnabled(v))
-    OptNote(d, "A black screen saying what it's doing until the lobby is up, instead of the menus going by. Only with the game in a window (windowed or windowed full screen); hold Shift to look under it.")
+    OptNote(d, "A black screen saying what it's doing until the lobby is up, instead of the menus going by (full screen or windowed). Hold Shift to look under it.")
     OptDivider(d)
     OptNote(d, "Once each time the game starts. Hold Shift at the main menu to stay there. A wrong password isn't tried again: the game says so, log in yourself.")
     Wc3DialogShow(d)

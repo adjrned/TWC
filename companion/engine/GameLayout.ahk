@@ -202,5 +202,7 @@ class Shm {
     static mhOn := 75800
     static mhState := 75804
     static hnSize := 75808
-    static size := 75812
+    static lcOn := 75812
+    static lcState := 75816
+    static size := 75820
 }
