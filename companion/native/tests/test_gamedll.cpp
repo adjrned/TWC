@@ -553,6 +553,15 @@ int main() {
           && Rtti(RVA_CHAT_PANEL_VT, "CBattleNetChatPanel") & Rtti(RVA_JOIN_PANEL_VT, "CBattleNetCustomJoinPanel") & Rtti(RVA_LISTBOX_WAR3_VT, "CListBoxWar3")
           && CHAT_CUSTOM_BUTTON == 0x2e0 && JOIN_NAME == 0x204 && JOIN_LIST == 0x208 && JOIN_LOAD_BUTTON == 0x214 && LIST_SELECTED == 0x1f4,
           "the chat panel's Custom Game (command 3), the custom games' name box / list / Join (command 4, by name: the selected game, else the typed name); +0x214 ends up as Load (command 3)");
+    // layout 52, the chat / messages hidden: the game UI's init (+39C655) keeps "WorldFrameUnitMessage" at +0x3E8 and
+    // "WorldFrameChatMessage" at +0x3EC (each stored, then set up with its name); CSimpleMessageFrame's vt+0x64 / +0x68 are the
+    // simple frame hide (+13B940: nothing when [+0x94] is 0) and show (+13C390)
+    CHECK(!memcmp(g_base + 0x39c93c, "\x89\x87\xE8\x03\x00\x00", 6) && *(DWORD *)(g_base + 0x39c943) == (DWORD)(g_base + 0xaaa920) && !strcmp((const char *)(g_base + 0xaaa920), "WorldFrameUnitMessage")
+          && !memcmp(g_base + 0x39ca4b, "\x89\x87\xEC\x03\x00\x00", 6) && *(DWORD *)(g_base + 0x39ca52) == (DWORD)(g_base + 0xaaa938) && !strcmp((const char *)(g_base + 0xaaa938), "WorldFrameChatMessage")
+          && UI_MESSAGES == 0x3e8 && UI_CHAT == 0x3ec && Rtti(RVA_MSG_FRAME_VT, "CSimpleMessageFrame")
+          && *(DWORD *)(g_base + RVA_MSG_FRAME_VT + 0x64) == (DWORD)(g_base + RVA_SIMPLE_HIDE) && *(DWORD *)(g_base + RVA_MSG_FRAME_VT + 0x68) == (DWORD)(g_base + RVA_SIMPLE_SHOW)
+          && !memcmp(g_base + RVA_SIMPLE_HIDE + 3, "\x83\xBF\x94\x00\x00\x00\x00", 7),
+          "the chat / messages hidden: [ui+0x3E8] the unit messages, [ui+0x3EC] the chat, CSimpleMessageFrames hidden / shown with vt+0x64 / +0x68 (+13B940 / +13C390)");
     // layout 51, into the lobby: the glue's show-screen +337240 (fastcall(index, force)) takes the glue from +3112A0, keeps the
     // screen up in [glue+0x180] and makes it by its name [+CB3128 + 12 * index]: 11 "GameChatroom" (the lobby), 15 / 16 the
     // Battle.net screens; the game's message box +2EEDC0 keeps its CDialogWar3 at +D316FC ("DialogWar3"), the dialog's kind at

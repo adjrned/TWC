@@ -199,5 +199,7 @@ class Shm {
     static blTries := 75668
     static blT := 75672
     static blWhy := 75704
-    static size := 75800
+    static mhOn := 75800
+    static mhState := 75804
+    static size := 75808
 }

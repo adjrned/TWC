@@ -331,6 +331,9 @@ struct Shared {             // keep in step with engine/GameModule.ahk
                             //   clicked, 2 the login screen ready, 3 Logon clicked, 4 Custom Game clicked, 5 the first Join,
                             //   6 the last Join, 7 the lobby
     char blWhy[96];         // module: the game's message from the last try that failed (colour codes taken out; "" none)
+    // layout 52: the chat and the trigger messages hidden (MsgHidePass; a user's ask, 2026-11-29)
+    DWORD mhOn;             // companion, bits: 1 the chat hidden, 2 the trigger messages hidden
+    DWORD mhState;          // module: the bits hidden now; | 0x80000000 refused (see the log)
 };
 #pragma pack(pop)
 
@@ -6220,6 +6223,75 @@ static void UiHidePass() {
     g_shared->uiState = (g_shared->uiState & 0x80000000) | g_uiHidden;
 }
 
+// -- the chat and the trigger messages hidden (layout 52) --------------------------------
+// The game UI's message frames (its init +0x39c655, read by hand, pinned in test_gamedll): [ui+0x3e4]
+// "WorldFrameMessage" (the game's own: not enough mana...), [ui+0x3f0] "WorldFrameTopMessage", [ui+0x3e8]
+// "WorldFrameUnitMessage" (the maps' text messages: the one Clear messages empties), [ui+0x3ec]
+// "WorldFrameChatMessage" (the chat: Clear chat's). Each a CSimpleMessageFrame (vtable +0xa7d2a8), a simple
+// frame: hidden with its vt+0x64 (+0x13b940, which does nothing to a hidden one: [+0x94] 0), shown with vt+0x68
+// (+0x13c390), as Hide the UI does the upper menu bar. Hidden, the lines still come in (and their time runs):
+// shown again, the ones still up are there. Done again every 1.5 s, in case the game shows them.
+static const DWORD RVA_MSG_FRAME_VT = 0xa7d2a8, RVA_SIMPLE_HIDE = 0x13b940, RVA_SIMPLE_SHOW = 0x13c390;
+static const struct { const char *name; DWORD off; } MSG_HIDE[2] = { { "chat", UI_CHAT }, { "trigger messages", UI_MESSAGES } };
+static DWORD g_mhHidden;            // bits hidden by us in this game
+static void *g_mhUi;
+static bool g_mhBad;
+// one frame: 1 done, 0 not there, -1 refused (for good)
+static int MsgHideCall(BYTE *ui, int i, bool hide) {
+    BYTE *f = UiFrame(ui, MSG_HIDE[i].off);
+    if (!f)
+        return 0;
+    __try {
+        DWORD vt = *(DWORD *)f;
+        if (vt != (DWORD)(g_base + RVA_MSG_FRAME_VT) || *(DWORD *)(vt + 0x64) != (DWORD)(g_base + RVA_SIMPLE_HIDE)
+            || *(DWORD *)(vt + 0x68) != (DWORD)(g_base + RVA_SIMPLE_SHOW)) {
+            Log("hide %s: the frame %p has vtable +%06lX (hide +%06lX), not a CSimpleMessageFrame's +%06lX: refusing", MSG_HIDE[i].name, f,
+                vt - (DWORD)g_base, *(DWORD *)(vt + 0x64) - (DWORD)g_base, RVA_MSG_FRAME_VT);
+            return -1;
+        }
+        if (hide && UiStillHidden(f, false))
+            return 1;
+        ((FrameFn)(g_base + (hide ? RVA_SIMPLE_HIDE : RVA_SIMPLE_SHOW)))(f, 0);
+        static int said[2][2];
+        if (!said[i][hide])
+            said[i][hide] = 1, Log("hide %s: %s (frame %p)", MSG_HIDE[i].name, hide ? "hidden" : "shown again", f);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("hide %s: the game's call faulted: refusing", MSG_HIDE[i].name);
+        return -1;
+    }
+}
+static void MsgHidePass() {
+    static DWORD at;
+    DWORD want = g_mhBad ? 0 : g_shared->mhOn & 3, now = GetTickCount();
+    void *ui = GameUi();
+    if (!ui) {
+        g_mhHidden = 0, g_mhUi = nullptr;               // between games: the next one starts fresh
+        g_shared->mhState &= 0x80000000;
+        return;
+    }
+    if (ui != g_mhUi)
+        g_mhUi = ui, g_mhHidden = 0, at = 0;
+    for (int i = 0; i < 2; i++)                         // turned off: shown again, once
+        if ((g_mhHidden & (1u << i)) && !(want & (1u << i))) {
+            if (MsgHideCall((BYTE *)ui, i, false) < 0)
+                g_mhBad = true, g_shared->mhState |= 0x80000000;
+            g_mhHidden &= ~(1u << i);
+        }
+    if (want && ((want & ~g_mhHidden) || now - at >= 1500)) {
+        at = now;
+        for (int i = 0; i < 2; i++)
+            if (want & (1u << i)) {
+                int r = MsgHideCall((BYTE *)ui, i, true);
+                if (r == 1)
+                    g_mhHidden |= 1u << i;
+                else if (r < 0)
+                    g_mhBad = true, g_shared->mhState |= 0x80000000;
+            }
+    }
+    g_shared->mhState = (g_shared->mhState & 0x80000000) | g_mhHidden;
+}
+
 
 // -- WFE's widescreen UI layout ("Upgraded UI") ------------------------------------------
 // On a wide window the game draws its 0.8 x 0.6 UI stretched. WFE's Upgraded
@@ -7537,6 +7609,7 @@ static void DisplayPass() {
     DamageTypesPass();
     MapTextPass();
     UiHidePass();
+    MsgHidePass();
     UiLayoutPass();
     CursorPass();
     BuffBarSizePass();
@@ -7549,7 +7622,7 @@ static void QueueDisplay() {
     static DWORD at;
     DWORD now = GetTickCount();
     bool menuStep = g_shared->blOn && g_blStep != 9 || g_blStep >= 10 && g_blStep <= 14;
-    if (!g_getUi || now - at < (menuStep ? MENU_PASS_MS : 250) || (!g_shared->wsOn && !g_wsApplied && !FpsWork() && LatencyWanted() == g_latSet && !g_shared->uiHide && !g_uiHidden && !g_shared->ulOn && !g_ulN && !g_ulModelN && !g_shared->icOn && !g_shared->csrOn && !g_csr[0].sprite && !g_csr[1].sprite && !g_ptOn && !g_shared->fmOn && !g_fmHooked && CountdownWanted() == g_csSet && !g_shared->alOn && !g_alHooked && !g_shared->dmOn && !g_mtHooked && !g_dmPendN && !g_shared->bcOn && !g_bcHooked && !PvWants() && BuffBarScale() == 1 && !g_bbApplied && !g_shared->bbUp && !g_bbUpApplied && !(g_shared->blOn && g_blStep != 9) && !g_blWatchUntil && !(g_blStep >= 10 && g_blStep <= 14)))
+    if (!g_getUi || now - at < (menuStep ? MENU_PASS_MS : 250) || (!g_shared->wsOn && !g_wsApplied && !FpsWork() && LatencyWanted() == g_latSet && !g_shared->uiHide && !g_uiHidden && !g_shared->mhOn && !g_mhHidden && !g_shared->ulOn && !g_ulN && !g_ulModelN && !g_shared->icOn && !g_shared->csrOn && !g_csr[0].sprite && !g_csr[1].sprite && !g_ptOn && !g_shared->fmOn && !g_fmHooked && CountdownWanted() == g_csSet && !g_shared->alOn && !g_alHooked && !g_shared->dmOn && !g_mtHooked && !g_dmPendN && !g_shared->bcOn && !g_bcHooked && !PvWants() && BuffBarScale() == 1 && !g_bbApplied && !g_shared->bbUp && !g_bbUpApplied && !(g_shared->blOn && g_blStep != 9) && !g_blWatchUntil && !(g_blStep >= 10 && g_blStep <= 14)))
         return;
     at = now;
     if (Subclass() && !InterlockedExchange(&g_dispQueued, 1))
@@ -8703,7 +8776,7 @@ static bool LiveModuleThere(const Shared *s) {
 static void SwitchesOff() {
     Shared *s = g_shared;
     s->hbOn = s->hcOn = s->wsOn = s->fpsOn = s->latOn = s->uiHide = s->itOn = s->hnOn = s->mbOn = s->prOn = s->tmWant = s->scHeld = s->ulOn = s->ttOn = s->fmOn = s->csOn = s->alOn = s->pingOn = s->hrWant = 0;
-    s->bbScale = 0, s->blOn = 0, s->utOn = 0, s->dmOn = 0, s->bbUp = 0, s->csrOn = 0, s->icOn = 0;
+    s->bbScale = 0, s->blOn = 0, s->utOn = 0, s->dmOn = 0, s->bbUp = 0, s->csrOn = 0, s->icOn = 0, s->mhOn = 0;
     SecureZeroMemory(s->blPassword, sizeof(s->blPassword));
     s->qcUntil = 0;
     s->qkOn = 0, s->qkState = s->qkState == 3 ? 3 : 0;
@@ -9017,7 +9090,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         ZeroMemory(g_shared, sizeof(Shared));
         g_shared->magic = 'TWC1';
-        g_shared->layout = 51;
+        g_shared->layout = 52;
         g_shared->stamp = ((IMAGE_NT_HEADERS *)((BYTE *)inst + ((IMAGE_DOS_HEADER *)inst)->e_lfanew))->FileHeader.TimeDateStamp;
         sprintf_s(name, "Local\\TWC_GameQc_%lu", GetCurrentProcessId());
         g_wake = CreateEventA(nullptr, FALSE, FALSE, name);
