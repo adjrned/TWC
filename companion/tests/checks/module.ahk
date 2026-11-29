@@ -492,6 +492,17 @@ TwcModuleSwap() {
     copy := gm2.loadCopy()
     TwcCheck(st && copy = tmp "\twc-game." Format("{:08x}", st) ".dll" && FileExist(copy) && !FileExist(tmp "\twc-game.deadbeef.dll"),
         "the game loads a stamped copy (" SubStr(copy, StrLen(tmp) + 2) "), an old copy not in use goes")
+    ; a local build: used only while it's at least as new as the shipped one (a user's report: a Nov 4 local build kept loading)
+    stampAs(path, t) {
+        f := FileOpen(path, "rw"), f.Pos := 0x3C, pe := f.ReadUInt(), f.Pos := pe + 8, f.WriteUInt(t), f.Close()
+    }
+    FileCopy(tmp "\twc-game.dll", tmp "\twc-game-local.dll"), stampAs(tmp "\twc-game-local.dll", st - 86400)
+    old := gm2.dllFile, stale := gm2.localStale
+    stampAs(tmp "\twc-game-local.dll", st + 60)
+    newer := gm2.dllFile, staleAfter := gm2.localStale
+    FileDelete(tmp "\twc-game-local.dll")
+    TwcCheck(old = tmp "\twc-game.dll" && stale = tmp "\twc-game-local.dll" && newer = tmp "\twc-game-local.dll" && staleAfter = "",
+        "a local build older than the shipped module: the shipped one is loaded (said once); a newer local build: it's loaded")
     ; the old module unloads (status 3): its view goes, then it's loaded again
     pid := DllCall("GetCurrentProcessId")
     h := DllCall("CreateFileMapping", "ptr", -1, "ptr", 0, "uint", 4, "uint", 0, "uint", Shm.size, "str", "Local\TWC_Game_" pid, "ptr")

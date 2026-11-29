@@ -45,12 +45,25 @@ class GameModuleEngine {
     }
     ; the module to load: a local build (twc-game-local.dll, native\build.bat makes it into private\native, not in
     ; this repo) over the shipped one; native\twc-game-local.dll (where it was first) still counts
+    ; Only while it's at least as new as the shipped one (the user's report, 2026-11-29: a local build of Nov 4
+    ; kept loading after the updates, layout 50 under a 1.4.0-beta.4 companion, so nothing since ran): an older
+    ; one is passed over for the shipped module, said once (localStale: its path) so it can be built again.
+    localStale := ""
     dllFile {
         get {
+            shipped := this.dir "\twc-game.dll"
             for f in [this.dir "\..\private\native\twc-game-local.dll", this.dir "\twc-game-local.dll"]
-                if FileExist(f)
-                    return f
-            return this.dir "\twc-game.dll"
+                if FileExist(f) {
+                    if GameModuleEngine.FileStamp(f) >= GameModuleEngine.FileStamp(shipped)
+                        return (this.localStale := "", f)
+                    if this.localStale != f {
+                        this.localStale := f
+                        DebugLog("game module: the local build " f " is older than the shipped twc-game.dll: the shipped one is used (build it again: native\build.bat)")
+                        try Toast("Your local game module build is older than the shipped one: using the shipped one. Run native\build.bat to rebuild it.", "", 8000)
+                    }
+                    return shipped
+                }
+            return shipped
         }
     }
     ; the copy of twc-game.dll the game loads (made if missing; other copies not in use go).
