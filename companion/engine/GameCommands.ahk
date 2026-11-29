@@ -16,6 +16,7 @@ class GameCommandsEngine {
     section := "GameKeys"
     ; ini key -> [command, the [Game] switch it belongs to]
     static CMDS := Map("clearMessages", [1, "clear"], "clearChat", [2, "clear"], "multiboard", [3, "clear"])
+    static ORDER := ["clearMessages", "clearChat", "multiboard"]     ; a key set to several runs them in this order
     bound := []                     ; { hk, cond } bound now
 
     __New(gameModule) {
@@ -43,11 +44,25 @@ class GameCommandsEngine {
             try Hotkey(b.hk, "Off")
         }
         this.bound := []
-        HotIf(this.hotIfFn)
-        for name, c in GameCommandsEngine.CMDS
-            if this.switchOn(c[2]) && (k := this.key(name)) != ""
-                this.add("$" k, this.run.Bind(this, c[1], name), this.hotIfFn)
+        ; one hotkey per key, running every command set to it in turn (users, 2026-11-29: Clear messages and
+        ; Clear chat on the same key did neither: the second Hotkey() call took the first one's place)
+        byKey := Map(), byKey.CaseSense := false
+        for name in GameCommandsEngine.ORDER {
+            c := GameCommandsEngine.CMDS[name]
+            if this.switchOn(c[2]) && (k := this.key(name)) != "" {
+                if !byKey.Has(k)
+                    byKey[k] := []
+                byKey[k].Push([c[1], name])
+            }
+        }
+        for k, list in byKey
+            this.add("$" k, this.runAll.Bind(this, list), this.hotIfFn)
         HotIf()
+    }
+    ; the commands of one key, one after the other (the module takes one at a time)
+    runAll(list, *) {
+        for c in list
+            this.run(c[1], c[2])
     }
     add(hk, fn, cond) {
         HotIf(cond)

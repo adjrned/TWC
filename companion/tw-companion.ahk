@@ -1587,14 +1587,15 @@ RemapMoveBtn(b, x, y) {
 }
 ; the quickcast switches: the game hook (1.28f, the injected game module: [Game] quickcast) and the
 ; screen (1.28f and Reforged: [Quickcast] screen; it was "reforged" for a while)
-; one quickcast method at a time (the user, 2026-10-31): switching one on switches the other off
+; one quickcast method at a time (the user, 2026-10-31): switching one on switches the other off; switching
+; one off never switches the other on (users, 2026-11-29: the game hook off showed Screen on by itself, its
+; setting never written (on by default, hidden while the hook was on), so both off looked impossible)
 RemapQcSwitch(which, *) {
     global gameModule
     if which = "hook" {
         on := !gameModule.quickcast
         gameModule.setQuickcast(on)
-        if on
-            SetIni(0, "Quickcast", "screen")
+        SetIni(0, "Quickcast", "screen")            ; it was off while the hook was on: it stays off
     } else {
         on := !QuickcastScreenOn()
         SetIni(on ? 1 : 0, "Quickcast", "screen")
