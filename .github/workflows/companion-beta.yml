@@ -22,6 +22,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The version (companion/tw-companion.ahk, global version) must be new on every push: X.Y.Z-beta.N (the next stable version, N up on every beta push).
+      # A version already released (its tag vX exists) stops the build: bump it and push again.
+      - name: Check the version is new
+        shell: pwsh
+        run: |
+          $v = [regex]::Match((Get-Content companion/tw-companion.ahk -Raw), 'global version := "([^"]+)"').Groups[1].Value
+          if ($v -notmatch '^\d+\.\d+\.\d+-beta\.\d+$') { throw "The version '$v' isn't X.Y.Z-beta.N" }
+          git fetch --tags --quiet origin
+          if (git tag -l "v$v") { throw "v$v is already released: bump the version in companion/tw-companion.ahk" }
+          "VERSION=$v" >> $env:GITHUB_ENV
+
       - name: Build exe, Setup and zip
         shell: pwsh
         env:
@@ -41,11 +52,13 @@ jobs:
           Copy-Item $setup.FullName "$dist/TWC-Companion-Setup-beta.exe"
           Copy-Item $zip.FullName "$dist/TWC-Companion-beta.zip"
           $short = "${{ github.sha }}".Substring(0, 7)
-          $notes = "Latest beta build of TW Companion, from commit $short on the beta branch. " +
+          $notes = "Latest beta build of TW Companion, version $env:VERSION, from commit $short on the beta branch. " +
                    "Installed copies update themselves to this.`n`n" +
                    "Install: download **TWC-Companion-Setup-beta.exe** and run it. " +
                    "Windows SmartScreen may warn about an unknown app: *More info* > *Run anyway*."
           gh release delete beta-latest --yes --cleanup-tag 2>$null
           gh release create beta-latest --prerelease --target "${{ github.sha }}" `
-            --title "TW Companion beta ($short)" --notes "$notes" `
+            --title "TW Companion $env:VERSION ($short)" --notes "$notes" `
             "$dist/TWC-Companion-Setup-beta.exe" "$dist/TWC-Companion-beta.zip" $setup.FullName
+          git tag "v$env:VERSION" "${{ github.sha }}"
+          git push origin "v$env:VERSION"
