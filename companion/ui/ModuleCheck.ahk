@@ -68,7 +68,7 @@ class ModuleCheckExt {
     static latestName := ""     ; what they're about ("the dash combo")
 }
 
-; the companion's log lines from its last start about quickcast, damage and the game module (60 at most)
+; the companion's log lines from its last start about quickcast, damage, the game module and the way into the lobby (60 at most)
 ModuleCheckCompanionLines() {
     path := A_ScriptDir "\companion-debug.log", out := []
     if !FileExist(path)
@@ -85,7 +85,7 @@ ModuleCheckCompanionLines() {
         }
     loop lines.Length - start + 1 {
         l := lines[start + A_Index - 1]
-        if l != "" && RegExMatch(l, "i)quickcast|damage|game module|boss timers")
+        if l != "" && RegExMatch(l, "i)quickcast|damage|game module|boss timers|into the lobby|battle.net login")
             out.Push(l)
     }
     while out.Length > 60

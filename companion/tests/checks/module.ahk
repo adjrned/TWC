@@ -180,6 +180,13 @@ TwcModuleRun() {
     TwcCheck(r1 = 4000 && r2 = 120000 && InStr(st9, "TWRPG 1.0 isn't there yet: trying again (2 tries)") && InStr(cv9, "'TWRPG 1.0' isn't there yet · trying again (try 3)`nUnable to join game.")
         && cv2 = "Logging in as Ruzai…" && cv7 = "Joining 'TWRPG 1.0'…" && cvFull = "" && cvGame = "" && cvOff = "" && InStr(st10, "in the lobby 14.2 s after the game started (2 tries)") && cv10 = "" && cv8 = "",
         "into the lobby: tries every 4 s for 2 min pushed (" r1 ", " r2 "); '" st9 "' / '" st10 "'; the cover '" StrReplace(cv9, "`n", " / ") "', '" cv2 "', '" cv7 "', none full screen / in a game / off / in the lobby / left to you")
+    ; why there's no cover, while the login runs (a user's report: none seen): full screen, an older module, not known
+    NumPut("uint", 2, v, Shm.blState), NumPut("uint", 0, v, Shm.blWindowed), joinCover.lastWhy := "", joinCover.why(v, joinCover.line(v)), w1 := joinCover.lastWhy
+    NumPut("uint", 1, v, Shm.blWindowed), NumPut("uint", 50, v, Shm.layout), joinCover.why(v, joinCover.line(v)), w2 := joinCover.lastWhy
+    NumPut("uint", 51, v, Shm.layout), NumPut("uint", 0xFFFFFFFF, v, Shm.blScreen), joinCover.why(v, joinCover.line(v)), w3 := joinCover.lastWhy
+    NumPut("uint", 16, v, Shm.blScreen), NumPut("uint", 8, v, Shm.blState), joinCover.why(v, ""), w4 := joinCover.lastWhy
+    TwcCheck(InStr(w1, "full screen") && InStr(w2, "older module (layout 50)") && InStr(w3, "can't see the menus") && w4 = w3,
+        "no cover, why: '" w1 "' / '" w2 "' / '" w3 "'; nothing said once the login is done")
     bnetLogin.setRetry(3), bnetLogin.setRetryFor(10), NumPut("uint", 3, v, Shm.blState), NumPut("uint", 32, v, Shm.layout)
     ; W3L: found in the game's folders (or their parent) and remembered; never started here
     w3dir := A_Temp "\twc-check-w3l", DirCreate(w3dir "\Game"), FileOpen(w3dir "\w3l.exe", "w").Close()

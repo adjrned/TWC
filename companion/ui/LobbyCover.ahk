@@ -54,14 +54,37 @@ class LobbyCover {
         return ""
     }
     tick() {
-        if !(v := this.gm.live()) || (s := this.line(v)) = "" || !WinActive(WarcraftIII) || GetKeyState("Shift", "P")
-            return this.hide()
+        v := this.gm.live()
+        s := v ? this.line(v) : ""
+        if s = "" || !WinActive(WarcraftIII) || GetKeyState("Shift", "P")
+            return (this.why(v, s), this.hide())
         try WinGetClientPos(&wx, &wy, &ww, &wh, WarcraftIII)
         catch
-            return this.hide()
+            return (this.why(v, s, "the game's window can't be read"), this.hide())
         if ww < 200 || wh < 150
-            return this.hide()
+            return (this.why(v, s, "the game's window is " ww " x " wh), this.hide())
+        this.why(v, s, "")
         this.show(s, wx, wy, ww, wh)
+    }
+    ; while the login runs (its steps), why there's no cover, in companion-debug.log once per change (a user's
+    ; report, 2026-11-29: no cover seen, the menus went by as before)
+    lastWhy := ""
+    why(v, s, said := "?") {
+        st := v && NumGet(v, Shm.layout, "uint") >= 24 ? NumGet(v, Shm.blState, "uint") : -1
+        running := this.login.enabled && (st = 0 || st = 1 || st = 2 || st = 3 || st = 7 || st = 9)
+        if !running
+            return
+        w := said != "?" ? said
+            : !this.enabled ? "the cover is off (Battle.net Login > Options)"
+            : NumGet(v, Shm.layout, "uint") < 51 ? "the game has an older module (layout " NumGet(v, Shm.layout, "uint") "): restart the game"
+            : NumGet(v, Shm.blWindowed, "uint") = 0 ? "the game is full screen (the cover is only for a game in a window: -window or -nativefullscr)"
+            : NumGet(v, Shm.blWindowed, "uint") = 2 ? "the game's window kind isn't known yet"
+            : NumGet(v, Shm.blScreen, "uint") = 0xFFFFFFFF ? "the module can't see the menus' screen (see twc-game.log 'into the lobby')"
+            : s = "" ? "nothing to say at this step (" st ")"
+            : !WinActive(WarcraftIII) ? "Warcraft III isn't the window in front"
+            : GetKeyState("Shift", "P") ? "Shift held" : ""
+        if w != this.lastWhy
+            this.lastWhy := w, DebugLog("into the lobby: " (w = "" ? "the cover can be shown" : "no cover: " w) " (step " st ")")
     }
     build() {
         global C
