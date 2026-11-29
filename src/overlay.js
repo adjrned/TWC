@@ -7,7 +7,7 @@ import { showToast } from './ui/toast.js';
 
 const PUBLIC_URL = 'https://adjrned.github.io/TWC/';
 // the companion's installer: the rolling beta release keeps this name (.github/workflows/companion-beta.yml)
-const COMPANION_SETUP = 'https://github.com/adjrned/TWC/releases/download/beta-latest/TWC-Companion-Setup-beta.exe';
+const COMPANION_SETUP = 'https://github.com/adjrned/TWC/releases/download/stable-latest/TWC-Companion-Setup-stable.exe';
 const host = window.chrome?.webview;
 export const inOverlay = !!host;
 
