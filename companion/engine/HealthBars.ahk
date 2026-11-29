@@ -35,7 +35,7 @@ class HealthBarsEngine {
     static OWNERS := [["yours", "00FF00", "Yours"], ["allies", "0080FF", "Allies"], ["enemies", "FF0000", "Enemies"],
         ["hostile", "FF8000", "Neutral hostile"], ["passive", "A0A0A0", "Neutral passive"]]
     ; size key -> [default, smallest, largest]
-    static SIZES := Map("height", [1.5, 0.25, 4], "width", [1, 0.25, 4], "manaHeight", [0.75, 0.25, 2], "manaWidth", [1, 0.25, 2])
+    static SIZES := Map("height", [1.5, 0.25, 4], "width", [1, 0.25, 4], "manaHeight", [0.75, 0.25, 2], "manaWidth", [1, 0.25, 2], "numberSize", [1, 0.75, 2])
 
     __New(gameModule) {
         this.gm := gameModule
@@ -190,6 +190,8 @@ class HealthBarsEngine {
         }
         if NumGet(v, Shm.layout, "uint") >= 50
             NumPut("uint", 0xFF000000 | Integer("0x" this.manaColour), v, Shm.mbColour)
+        if NumGet(v, Shm.layout, "uint") >= 53                  ; the numbers' size (a user's ask, 2026-11-29)
+            NumPut("float", this.size("numberSize"), v, Shm.hnSize)
     }
     ; the status line of a frame feature: its state at stateOff; what(view) says what's on
     frameStatus(on, stateOff, what) {

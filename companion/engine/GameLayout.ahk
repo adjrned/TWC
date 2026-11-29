@@ -201,5 +201,6 @@ class Shm {
     static blWhy := 75704
     static mhOn := 75800
     static mhState := 75804
-    static size := 75808
+    static hnSize := 75808
+    static size := 75812
 }

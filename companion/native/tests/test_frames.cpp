@@ -378,6 +378,17 @@ int main() {
     sh.mbColour = 0;
     sh.hnMode = 2; *(float *)(units[0] + UNIT_HP) = 125; update(0);
     CHECK(!strcmp((char *)e0->text + 0x100, "25%") && lastRatio == 0.5f, "percent mode: %s; mana ratio %.2f", (char *)e0->text + 0x100, lastRatio);
+    // the numbers' size (layout 53): x1.5 sets the font once (not again on the next update), the text kept; 0 or out of range: x1
+    int fs0 = fonts;
+    sh.hnSize = 1.5f; update(0);
+    float big = lastFontH; int fs1 = fonts;
+    update(0);
+    bool once = fonts == fs1 && fs1 == fs0 + 1;
+    sh.hnSize = 0; update(0);
+    float back = lastFontH;
+    sh.hnSize = 5; update(0);
+    CHECK(fabsf(big - NUM_TEXT * 1.5f) < 1e-6f && once && fabsf(back - NUM_TEXT) < 1e-6f && fonts == fs1 + 1 && !strcmp((char *)e0->text + 0x100, "25%"),
+          "number size x1.5: font %.4f, set once; 0: x1 (%.4f); x5 (out of range): x1, not set again; the text '%s'", big, back, (char *)e0->text + 0x100);
     ((BarFn)bv[BAR_HIDE / 4])(bars[0], 0);
     CHECK(*(DWORD *)(bars[0] + BAR_SHOWN) == 0 && *(DWORD *)(m0 + BAR_SHOWN) == 0 && e0->text[0x1e0] == 0, "the game hides the bar: its mana bar and number too");
     *(DWORD *)(bars[0] + BAR_SHOWN) = 1; update(0);

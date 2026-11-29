@@ -334,6 +334,8 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     // layout 52: the chat and the trigger messages hidden (MsgHidePass; a user's ask, 2026-11-29)
     DWORD mhOn;             // companion, bits: 1 the chat hidden, 2 the trigger messages hidden
     DWORD mhState;          // module: the bits hidden now; | 0x80000000 refused (see the log)
+    // layout 53: the health numbers' size (a user's ask, 2026-11-29)
+    float hnSize;           // companion: times NUM_TEXT (0.75-2; 0 = 1)
 };
 #pragma pack(pop)
 
@@ -3107,7 +3109,7 @@ static void QueueSweeps() {
 // it (WFE's 0.002 gap), filled and coloured like WFE's.
 // shown: the health bar's own visibility, from [+0x94] when the entry is made (WFE's
 // test), then from the game's hide / show calls only
-struct BarExtra { BYTE *bar, *mana, *text; char last[32]; bool shown, manaShown, textShown; DWORD colour; };   // last: the number shown; colour: its (0 not known)
+struct BarExtra { BYTE *bar, *mana, *text; char last[32]; bool shown, manaShown, textShown; DWORD colour; float height; };   // last: the number shown; colour: its (0 not known); height: its font's (0 not known)
 static const int BX_N = 2048;
 static BarExtra g_bx[BX_N];         // open addressing on the bar's address
 static int g_bxCount;
@@ -3117,6 +3119,11 @@ static BYTE *g_textHide[BX_N];      // numbers of bars that went away: hidden on
 static int g_textHideN;
 static bool g_manaBad;              // a mana bar didn't check out: no more of them
 static const float NUM_TEXT = 0.0085f, NUM_Y = 0.0008f, MANA_GAP = 0.002f;
+// the numbers' font height: NUM_TEXT times hnSize (0.75-2, layout 53; else 1)
+static float NumTextHeight() {
+    float k = g_shared->hnSize;
+    return NUM_TEXT * (k >= 0.75f && k <= 2 ? k : 1);
+}
 static const DWORD MANA_COLOUR = 0xFF2060FF;
 
 typedef DWORD(__fastcall *BarFn)(void *, int);
@@ -3289,15 +3296,24 @@ static DWORD NumberColour(BYTE *unit, float cur, float max) {
 static void NumberUpdate(BarExtra *e, BYTE *ui, BYTE *unit, float cur, float max, bool shown) {
     if (!e->text) {
         bool fresh = !g_textPoolN;
-        e->text = g_textPoolN ? g_textPool[--g_textPoolN] : NewText(ui, 0, NUM_TEXT, 0xFFFFFFFF);
+        e->text = g_textPoolN ? g_textPool[--g_textPoolN] : NewText(ui, 0, NumTextHeight(), 0xFFFFFFFF);
         if (!e->text)
             return;
         e->last[0] = 0, e->textShown = false, e->colour = fresh ? 0xFFFFFFFF : 0;     // (a pooled one: whatever it last had)
+        e->height = fresh ? NumTextHeight() : 0;
         if (!g_shared->hnCount++) {
             static int logs;
             if (logs++ < 3)
                 Log("health numbers: the first one %p (for the bar %p)", e->text, e->bar);
         }
+    }
+    float h = NumTextHeight();
+    if (e->height != h) {                   // another size (hnSize), or a pooled frame of a size not known
+        Game(RVA_SET_FONT, e->text, { (DWORD)FontPath(), F(h), 0 });
+        e->height = h, e->last[0] = 0;      // its text set again: laid out at the new size
+        static int logs;
+        if (logs++ < 2)
+            Log("health numbers: font height %.4f (x%.2f)", h, h / NUM_TEXT);
     }
     char t[sizeof(e->last)];
     NumberText(g_shared->hnMode <= 3 ? (int)g_shared->hnMode : 0, cur, max, t, sizeof(t));
@@ -9090,7 +9106,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         ZeroMemory(g_shared, sizeof(Shared));
         g_shared->magic = 'TWC1';
-        g_shared->layout = 52;
+        g_shared->layout = 53;
         g_shared->stamp = ((IMAGE_NT_HEADERS *)((BYTE *)inst + ((IMAGE_DOS_HEADER *)inst)->e_lfanew))->FileHeader.TimeDateStamp;
         sprintf_s(name, "Local\\TWC_GameQc_%lu", GetCurrentProcessId());
         g_wake = CreateEventA(nullptr, FALSE, FALSE, name);

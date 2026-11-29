@@ -449,6 +449,20 @@ TwcModuleManaColour() {
     healthBars.gm := keep
     TwcCheck(err = "" && c0 = 0xFF2060FF && c1 = 0xFFA020F0 && old = 0 && c2 = "2060FF",
         "mana bar colour to the module: the blue 2060FF by default, a picked one (A020F0) sent; none to a layout-49 module; Reset to default: the blue again" (err != "" ? " (error: " err ")" : ""))
+    ; the health numbers' size (layout 53): x1 by default, a typed one kept within 0.75-2, none to an older module
+    healthBars.gm := fake, err := ""
+    try {
+        try IniDelete(iniFile, healthBars.section, "numberSize")
+        NumPut("uint", 53, mem, Shm.layout), healthBars.push(), s0 := NumGet(mem, Shm.hnSize, "float")
+        healthBars.setSize("numberSize", 1.6), s1 := NumGet(mem, Shm.hnSize, "float")
+        healthBars.setSize("numberSize", 9), s2 := NumGet(mem, Shm.hnSize, "float")
+        NumPut("float", 0, mem, Shm.hnSize), NumPut("uint", 52, mem, Shm.layout), healthBars.push(), s3 := NumGet(mem, Shm.hnSize, "float")
+    } catch as e
+        err := e.Message
+    try IniDelete(iniFile, healthBars.section, "numberSize")
+    healthBars.gm := keep
+    TwcCheck(err = "" && s0 = 1 && Abs(s1 - 1.6) < 1e-6 && s2 = 2 && s3 = 0,
+        "health number size to the module: x1 by default, 1.6 typed, 9 kept at 2, none to a layout-52 module" (err != "" ? " (error: " err ")" : ""))
 }
 ; swapping the module live: the copy the game loads, and the hand-over (no game, no injector)
 TwcModuleSwap() {

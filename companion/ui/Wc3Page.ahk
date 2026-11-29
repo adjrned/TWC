@@ -121,6 +121,7 @@ Wc3Features() {
                 OptToggle(d, "Health Bar Numbers", healthBars.numbers, (v) => healthBars.setNumbers(v)),
                 OptChoice(d, "Value", [[1, "Total"], [2, "Truncated"], [3, "Percent"]], (*) => healthBars.numberMode, (v) => healthBars.setNumberMode(v)),
                 OptNote(d, "Total: 13000. Truncated: 13k. Percent: 65%."),
+                OptSlider(d, "Size", (*) => healthBars.size("numberSize"), (v) => healthBars.setSize("numberSize", v), 0.75, 2, 0.05, BarSizeText),
                 OptChoice(d, "Color", HealthBarsEngine.NUMBER_COLOURS, (*) => healthBars.numberColour, (v) => healthBars.setNumberColour(v)),
                 OptSwatch(d, "Custom Color", (*) => healthBars.numberCustom, (g) => (rgb := ChooseColour(g.Hwnd, healthBars.numberCustom)) != "" ? (healthBars.setNumberCustom(rgb), rgb) : ""),
                 OptNote(d, "Dynamic: green, to yellow at half, to red. Owner: its bar's color (Health Bar Colors above). Custom: the swatch's."),
