@@ -7508,9 +7508,23 @@ static void BossCastPass() {
 }
 
 static void KeyCastSnapshot();
+// Out of a game (no game UI): every feature's "the game UI my frames belong to" is forgotten, so the
+// next game counts as new even when the game puts its UI at the very same address (a user's report,
+// 2026-12-01: the third game's UI was the second's 2A2D0088 again; the portrait text kept the second
+// game's frames, freed with it: its lines moved left, then 'portrait: writing a line faulted'; Hide the
+// UI took the world frame's anchors as its own). The features that compared addresses only when a game
+// UI was there: the portrait text, the resource bar's hidden regions, the world frame, the raised buff bar.
+static void ForgetGameUi() {
+    g_ptUi = nullptr, g_pt[0] = g_pt[1] = nullptr, g_ptHeight = 0, g_ptText[0][0] = g_ptText[1][0] = 0;
+    g_rbUi = nullptr, g_rbHidN = 0;
+    g_worldUi = nullptr;
+    g_bbUpUi = nullptr, g_bbUpApplied = false;
+}
 static void DisplayPass() {
     if (!g_getUi)
         return;
+    if (!GameUi())
+        ForgetGameUi();
     KeyCastSnapshot();
     FastMenuPass();
     WidescreenPass();
