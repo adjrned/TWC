@@ -108,9 +108,16 @@ int main() {
     UlPortraitText(ui2, ui2 + FRAME_LAYOUT);
     CHECK(texts == 4 && g_ptUi == ui2 && g_ptOn && !strcmp(Shown(g_pt[0]), "1 / 2"), "another game UI: its own frames");
     PortraitTextOff();
+    // the game left, then a new game's UI at the very same address (a user's report: the third game's UI was the
+    // second's again; its freed frames were written to): out of a game everything is forgotten, so new frames
+    fakeUi = nullptr; ForgetGameUi();
+    bool forgot = !g_ptUi && !g_pt[0] && !g_pt[1];
+    fakeUi = ui2; UlPortraitText(ui2, ui2 + FRAME_LAYOUT);
+    CHECK(forgot && texts == 6 && g_ptUi == ui2 && g_ptOn, "a new game at the same address as the last: its own frames (%d made)", texts);
+    PortraitTextOff();
     // the update can't be wrapped: refused
     sh.prState = 3; static BYTE ui3[0x500]; memcpy(ui3, ui, sizeof(ui3)); fakeUi = ui3; UlPortraitText(ui3, ui3 + FRAME_LAYOUT);
-    CHECK(g_ptBad && !g_ptOn && texts == 4, "the portrait update refused: no frames, the game's lines stay");
+    CHECK(g_ptBad && !g_ptOn && texts == 6, "the portrait update refused: no frames, the game's lines stay");
     Verdict();
     return g_fails;
 }
