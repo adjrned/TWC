@@ -355,6 +355,14 @@ TwcModuleRun() {
     NumPut("uint", 1, v, Shm.dialogState), DialogPoll(), d3 := !inDialog
     NumPut("uint", 0, v, Shm.dialogState), NumPut("uint", 32, v, Shm.layout)
     TwcCheck(d0 = 0 && d1 = 2 && d2 && d3, "a map's dialog: not from an older module; up: remaps stand aside; gone: back (" d0 d1 d2 d3 ")")
+    ; in a game, as the module sees the game UI (a user's report: remaps off now and then from the screen's menu bar check)
+    keepQs := NumGet(v, Shm.qcState, "uint")
+    NumPut("uint", 1, v, Shm.qcState), g1 := gameModule.inGameNow()
+    NumPut("uint", 0, v, Shm.qcState), g0 := gameModule.inGameNow()
+    NumPut("uint", 2, v, Shm.qcState), g2 := gameModule.inGameNow()
+    NumPut("uint", 1, v, Shm.qcState), NumPut("uint", 26, v, Shm.layout), gOld := gameModule.inGameNow(), NumPut("uint", 32, v, Shm.layout)
+    NumPut("uint", keepQs, v, Shm.qcState)
+    TwcCheck(g1 = 1 && g0 = 0 && g2 = -1 && gOld = -1, "in a game from the module: its game UI 1, none 0, between games -1, an older module -1 (" g1 g0 g2 gOld ")")
     ; quickcast's state and counts (layout 27): the Module check row, and why it isn't ready
     NumPut("uint", 1, v, Shm.qcState), NumPut("uint", 40, v, Shm.qcAsked), NumPut("uint", 30, v, Shm.qcClicked), NumPut("uint", 6, v, Shm.qcNoTarget)
     NumPut("uint", 1, v, Shm.qcNotFront), NumPut("uint", 3, v, Shm.qcCancelled)

@@ -258,6 +258,17 @@ class GameModuleEngine {
     ; the quickcast keys' clicks so far (the module counts each), -1: no module
     keyClicks() => (v := this.live()) && NumGet(v, Shm.layout, "uint") >= 28 ? NumGet(v, Shm.qkClicked, "uint") : -1
     setQuickcast(on) => SetIni(on ? 1 : 0, this.section, "quickcast")
+    ; In a game, as the module sees the game UI (layout 27, qcState): 1 yes, 0 no (menus, lobby), -1 can't say
+    ; (no module, an older one, its probe failed, the UI between games or unreadable: the screen decides then).
+    ; A user's report, 2026-12-02: remaps stopped now and then; on 1.28f "in a game" came from seeing the top
+    ; menu bar on the screen, which three misses in a row (the Widescreen UI's layout, Hide the UI, a bright map)
+    ; turned into "not in a game", every remap and quickcast key off until it was seen again.
+    inGameNow() {
+        if !this.enabled || !(v := this.live()) || NumGet(v, Shm.layout, "uint") < 27 || NumGet(v, Shm.status, "uint") != 1 || NumGet(v, Shm.probe, "uint") != 1
+            return -1
+        st := NumGet(v, Shm.qcState, "uint")
+        return st = 1 ? 1 : st = 0 ? 0 : -1
+    }
     ; on, loaded in this game, alive, and its probe passed
     qcReady() {
         if !this.enabled || !this.quickcast
