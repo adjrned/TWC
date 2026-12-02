@@ -21,6 +21,7 @@ class RemapEngine {
     registered := []
     holding := Map()            ; quickcast key -> held (cleared by its key-up hotkey)
     spent := Map()              ; quickcast key -> its hold ended with it still down (cleared by its key-up hotkey)
+    lastNew := { key: "", at: 0 }  ; the last quickcast key pressed anew (not a repeat): its hold-repeat is the only one
     pressAt := Map(), downAt := Map()   ; quickcast key -> when it was pressed, when it last came (its own repeat)
     sendFn := SendInput         ; how keyCastHeld sends (a check swaps it: never real keys)
     qcRecent := [], qcMissRun := 0      ; the last 10 quickcast hit delays (ms); misses in a row
@@ -514,6 +515,7 @@ class RemapEngine {
             if this.spent.Get(base, false) && A_TickCount - last <= (last = this.pressAt.Get(base, 0) ? r.first : r.gap)
                 return
             this.spent[base] := false, this.pressAt[base] := A_TickCount
+            this.lastNew := { key: base, at: A_TickCount }
         }
         ; the module's keys (as WFE), decided at most every 250 ms: the key goes out first, before anything is
         ; read (each press read ~10 ini settings and the game's state first: a delay a user felt, 2026-10-29)
@@ -609,6 +611,7 @@ class RemapEngine {
         return !this.holding.Get(base, false) ? "the key was let go"
             : !down ? "the key isn't down any more (its key-up never came)"
             : this.repeatGone(base) ? "its key repeat stopped (its key-up never came)"
+            : this.otherPressed(base) ? "another quickcast key was pressed (only the last key pressed repeats, as Windows' own repeat and WFE's)"
             : !WinActive(WarcraftIII) ? "the game isn't in front"
             : !toolEnabled ? "the tool went off"
             : chatting ? "the chat is open"
@@ -616,6 +619,11 @@ class RemapEngine {
             : A_TickCount - start >= 20000 ? "20 s held, the most a repeat lasts"
             : ""
     }
+    ; Another quickcast key pressed since this one's press: its repeat ends, as Windows' own does (only the last key
+    ; pressed repeats) and so WFE's (it repeats on the key's own repeat). A user's report, 2026-12-02: a key let go
+    ; went on pressing (299 presses, the 20 s most): its key-up never came, and repeatGone stays out of it once any
+    ; other key has been pressed, which is just what you do after letting go of one.
+    otherPressed(base) => this.lastNew.key != "" && this.lastNew.key != base && this.lastNew.at > this.pressAt.Get(base, 0)
     ; Windows repeats a held key (after its repeat delay, then at its repeat rate) and castQuick sees each
     ; one: none for longer than that = it isn't held. Key-up events can go missing (Windows drops hook
     ; events while the script is busy), and then the hook still says "down": a key that quickcasts as

@@ -48,6 +48,15 @@ TwcQuickcastRun() {
     for t in [[0, 0], [2000, 2000], [3000, 100], [3000, 1500]]
         remap.pressAt["f24"] := now - t[1], remap.downAt["f24"] := now - t[2], g.Push(remap.repeatGone("f24", t[2] + 5))
     TwcCheck(!g[1] && g[2] && !g[3] && g[4], "repeatGone: just pressed / no repeat 2 s after the press / repeating / repeats stopped 1.5 s ago (" g[1] g[2] g[3] g[4] ")")
+    ; another quickcast key pressed since this one's press ends its repeat (a user's report: a key let go went on for 20 s,
+    ; its key-up lost, while the next keys were played); the same key again, or one pressed before it: not
+    keepNew := remap.lastNew
+    remap.pressAt["f24"] := now - 500
+    remap.lastNew := { key: "f23", at: now }, o1 := remap.otherPressed("f24")
+    remap.lastNew := { key: "f24", at: now }, o2 := remap.otherPressed("f24")
+    remap.lastNew := { key: "f23", at: now - 900 }, o3 := remap.otherPressed("f24")
+    remap.lastNew := keepNew
+    TwcCheck(o1 && !o2 && !o3, "otherPressed: another key after this one's press ends its repeat; itself, or a key before it, doesn't (" o1 o2 o3 ")")
     ; not when it can't tell: another key after its last repeat (Windows repeats the last key only), a mouse button
     other := remap.repeatGone("f24", 200)
     remap.pressAt["xbutton1"] := now - 3000, remap.downAt["xbutton1"] := now - 3000
