@@ -1580,6 +1580,30 @@ static volatile LONG g_framesQueued;
 static UINT g_sweepMsg;             // "TWC_GameThreadSweeps": redraw the cooldown sweeps between timer reads (SweepsTick)
 static volatile LONG g_sweepQueued;
 static void SweepsTick();
+// A request to the game thread: posted once, its flag cleared when the game thread runs it. A post
+// that never arrives (PostMessage failing, or a message the game's loop takes without passing it on)
+// left the flag set for good, and that pass never ran again: a user's report, 2026-12-02, cooldown
+// numbers and sweeps frozen on the card after the skills were ready. So: a failed post clears the
+// flag at once, and a request not taken within a second is posted again (said the first 3 times).
+static void PostOnce(volatile LONG *flag, UINT msg, const char *what) {
+    static DWORD postedAt[16];
+    static UINT msgs[16];
+    static int lost;
+    int k = 0;
+    while (k < 15 && msgs[k] && msgs[k] != msg)
+        k++;
+    msgs[k] = msg;
+    DWORD now = GetTickCount();
+    if (InterlockedExchange(flag, 1)) {
+        if (now - postedAt[k] < 1000)
+            return;                                 // still on its way
+        if (lost++ < 3)
+            Log("game thread: the %s request wasn't taken in %lu ms (a message lost?): asked again", what, now - postedAt[k]);
+    }
+    postedAt[k] = now;
+    if (!PostMessageA(g_gameWnd, msg, 0, 0))
+        InterlockedExchange(flag, 0);               // not posted: the next round tries again
+}
 
 // the local part's hooks (the end of the file; without it they do nothing)
 static bool PvWants();
@@ -1928,14 +1952,14 @@ static void QueueBars() {
     at = now;
     if (!g_shared->hbOn)
         g_barsApplied = false;          // this pass puts them back
-    if (Subclass() && !InterlockedExchange(&g_barsQueued, 1))
-        PostMessageA(g_gameWnd, g_barsMsg, 0, 0);
+    if (Subclass())
+        PostOnce(&g_barsQueued, g_barsMsg, "health bars");
 }
 
 // the timers for the overlay: the game thread reads them (its getters run there)
 static void QueueTimers() {
-    if (g_getUi && Subclass() && !InterlockedExchange(&g_timersQueued, 1))
-        PostMessageA(g_gameWnd, g_timersMsg, 0, 0);
+    if (g_getUi && Subclass())
+        PostOnce(&g_timersQueued, g_timersMsg, "timers");
 }
 
 // -- health bar colours ---------------------------------------------------------------
@@ -3081,8 +3105,7 @@ static void QueueSweeps() {
     if (!g_swAny || now - at < 16 || !g_gameWnd || !g_sweepMsg)
         return;
     at = now;
-    if (!InterlockedExchange(&g_sweepQueued, 1))
-        PostMessageA(g_gameWnd, g_sweepMsg, 0, 0);
+    PostOnce(&g_sweepQueued, g_sweepMsg, "sweeps");
 }
 
 // -- health numbers and mana bars ------------------------------------------------------
@@ -3536,8 +3559,8 @@ static void QueueFrames() {
     if (!g_getUi || now - at < 100 || !FramesWork())
         return;
     at = now;
-    if (Subclass() && !InterlockedExchange(&g_framesQueued, 1))
-        PostMessageA(g_gameWnd, g_framesMsg, 0, 0);
+    if (Subclass())
+        PostOnce(&g_framesQueued, g_framesMsg, "frames");
 }
 
 // -- the portrait's HP / mana lines with regen ------------------------------------------
@@ -3778,8 +3801,8 @@ static void FollowPortrait() {
         }
     }
     if (g_prSites) {
-        if ((on && !g_portraitBad) != g_portraitHooked && Subclass() && !InterlockedExchange(&g_prQueued, 1))
-            PostMessageA(g_gameWnd, g_prMsg, 0, 0);
+        if ((on && !g_portraitBad) != g_portraitHooked && Subclass())
+            PostOnce(&g_prQueued, g_prMsg, "portrait");
         if (g_prSitesBad)
             refused = true, g_shared->prState = 3;
     } else if (g_portraitSlot) {
@@ -7552,8 +7575,8 @@ static void QueueDisplay() {
     if (!g_getUi || now - at < (menuStep ? MENU_PASS_MS : 250) || (!g_shared->wsOn && !g_wsApplied && !FpsWork() && LatencyWanted() == g_latSet && !g_shared->uiHide && !g_uiHidden && !g_shared->ulOn && !g_ulN && !g_ulModelN && !g_shared->icOn && !g_shared->csrOn && !g_csr[0].sprite && !g_csr[1].sprite && !g_ptOn && !g_shared->fmOn && !g_fmHooked && CountdownWanted() == g_csSet && !g_shared->alOn && !g_alHooked && !g_shared->dmOn && !g_mtHooked && !g_dmPendN && !g_shared->bcOn && !g_bcHooked && !PvWants() && BuffBarScale() == 1 && !g_bbApplied && !g_shared->bbUp && !g_bbUpApplied && !(g_shared->blOn && g_blStep != 9) && !g_blWatchUntil && g_blStep != 10 && g_blStep != 11 && g_blStep != 12))
         return;
     at = now;
-    if (Subclass() && !InterlockedExchange(&g_dispQueued, 1))
-        PostMessageA(g_gameWnd, g_dispMsg, 0, 0);
+    if (Subclass())
+        PostOnce(&g_dispQueued, g_dispMsg, "display");
 }
 
 // The multiboard, as WFE's Toggle Multiboard State (its readme: minimise /

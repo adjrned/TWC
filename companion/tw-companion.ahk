@@ -101,7 +101,7 @@ global toastGui := 0, toastText := 0   ; the themed toast (Toast)
 global freezeDepth := 0                 ; Freeze/Thaw nesting
 
 ; ---- globals ---------------------------------------------------------------
-global version := "1.3.2"
+global version := "1.3.3"
 global buildCommit := ""       ; filled in by build.ps1 for the exe (the commit it was built from)
 ; toolEnabled: the manual pause (hold Esc); chatting: WC3 chat is open; inGame: in a
 ; game, not a menu. Remaps and macros are live while the tool is on, in a
@@ -2742,10 +2742,19 @@ EscInGame() {
 ; bar) never switches remaps off. The pinned overlay can cover the bar, so
 ; nothing changes while it's on screen.
 InGamePoll() {
-    global inGame, inGameEng, webOverlay
+    global inGame, inGameEng, webOverlay, gameModule
     static misses := 0
     if !WinActive(WarcraftIII) || webOverlay.shown
         return
+    ; 1.28f with the game module: its own view of the game UI, not the screen (see GameModule.inGameNow)
+    if (m := gameModule.inGameNow()) >= 0 {
+        if m != inGame {
+            inGame := m, misses := 0
+            DebugLog(m ? "in a game (the game module sees the game UI)" : "not in a game (the game module sees no game UI)")
+            macros.refresh(), remap.refresh()
+        }
+        return
+    }
     v := inGameEng.inGame()
     if v
         misses := 0

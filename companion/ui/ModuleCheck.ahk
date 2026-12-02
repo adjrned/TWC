@@ -83,7 +83,7 @@ ModuleCheckCompanionLines() {
         }
     loop lines.Length - start + 1 {
         l := lines[start + A_Index - 1]
-        if l != "" && RegExMatch(l, "i)quickcast|damage|game module|boss timers")
+        if l != "" && RegExMatch(l, "i)quickcast|damage|game module|boss timers|battle.net login|in a game|chat open|chat closed|dialog is up|dialog is gone|remaps")
             out.Push(l)
     }
     while out.Length > 60
