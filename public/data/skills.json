@@ -1925,8 +1925,7 @@
     "order": 14,
     "active": [
       "Releases built up energy.",
-      "Deals INT X 60 magic damage over 1.25 seconds",
-      "Automatically cast by the Elemental of Lightning when it has accumulated enough mana"
+      "Deals INT X 60 magic damage over 1.25 seconds"
     ]
   },
   {

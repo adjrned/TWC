@@ -1,5 +1,63 @@
 [
  {
+  "version": "v0.78b",
+  "compatible": "v0.62s ~",
+  "sections": [
+   {
+    "title": "Events",
+    "entries": [
+     "Halloween Event",
+     [
+      "Has ended."
+     ],
+     "Winter Event",
+     [
+      "It will run until January 4th.",
+      "2 new mini-games, 3 new event items, and a partial revamp of existing mini-games."
+     ]
+    ]
+   },
+   {
+    "title": "Bug Fixes",
+    "entries": [
+     "Fixed an issue where the stats and descriptions of some items did not match."
+    ]
+   },
+   {
+    "title": "Characters",
+    "subsections": [
+     {
+      "name": "Elementalist",
+      "entries": [
+       "Lightning Spirit - Removed automatic Q casting upon reaching maximum mana."
+      ]
+     }
+    ]
+   },
+   {
+    "title": "Miscellaneous",
+    "entries": [
+     "Map size reduction and optimization",
+     "Unit Information Window (-a) UI Improvement"
+    ]
+   }
+  ],
+  "source": "patchlog"
+ },
+ {
+  "version": "v0.77d",
+  "compatible": "v0.62s ~",
+  "sections": [
+   {
+    "title": "Bug Fixes",
+    "entries": [
+     "Fixed issue with account link not working for some people"
+    ]
+   }
+  ],
+  "source": "patchlog"
+ },
+ {
   "version": "v0.77c",
   "compatible": "v0.62s ~",
   "sections": [
