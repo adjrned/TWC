@@ -14,6 +14,8 @@ ModuleCheckFeatures() => [
     ["Quickcast keys (as WFE)", "quickcast keys: key .* pressed slot|quickcast keys: on \(", "quickcast keys: (pressing a button faulted|the game window couldn.t be subclassed|slot \d+.s button .* isn.t a game button)"],
     ["Quickcast: reticle already up", "quickcast keys: key .. with a reticle already up", ""],
     ["Quickcast keys: timing", "quickcast keys: the last 25 presses waited", ""],
+    ["Quickcast keys: passed on to the game", "quickcast keys: \d+ passed on to the game", ""],
+    ["Selection: your unit deselected", "selection: your unit is no longer selected", ""],
     ["Quickcast on the game thread (target mode)", "quickcast: clicked as the game opened the target mode|quickcast: the target mode.s Enter is ours", "quickcast: vtable \+AAA220 entry|quickcast: the target mode.s vtable .* isn.t where|quickcast: the target mode hook faulted"],
     ["Cooldown and buff timers", "timers: game getter at .* checks out|timers in the game: drawing", "timers: refused|frames: refused|no more frames in this session"],
     ["Cooldowns on the card", "timers in the game: the first cooldown drawn", "cooldowns: the command card .* isn't readable"],
@@ -47,7 +49,6 @@ ModuleCheckFeatures() => [
     ["Your hero's buffs (alerts)", "hero buffs: your hero is", ""],
     ["Cooldown sweep", "cooldown sweep: the first one made", "cooldown sweep: .*(no sweeps|faulted)"],
     ["Battle.net login", "battle.net login: account '.*' typed in, Logon clicked", "battle.net login: .*(faulted|not a glue)"],
-    ["Menus' cover", "menus' cover: the first frame painted over", "menus' cover: .*(faulted|doesn't check out|couldn't be written)"],
     ["Into the lobby", "into the lobby: in the lobby; from the game's start", "into the lobby: the glue .* has vtable|into the lobby: .* neither the lobby nor a message"],
     ["Bigger buff bar", "buff bar size: x[0-9.]+ \(\d+ frames resized", "buff bar size: .*(refused|faulted)"],
     ["Damage feed", "damage: player \d+.s unit|damage: on \(", "damage: refused|damage: vtable \+[0-9A-F]+ entry"],
@@ -86,11 +87,16 @@ ModuleCheckCompanionLines() {
         }
     loop lines.Length - start + 1 {
         l := lines[start + A_Index - 1]
-        if l != "" && RegExMatch(l, "i)quickcast|damage|game module|boss timers|into the lobby|battle.net login|in a game|chat open|chat closed|dialog is up|dialog is gone|remaps")
+        if l != "" && RegExMatch(l, "i)quickcast|damage|game module|boss timers|into the lobby|battle.net login|in a game|chat open|chat closed|dialog is up|dialog is gone|remaps|stuck key")
             out.Push(l)
     }
-    while out.Length > 60
-        out.RemoveAt(1)
+    ; the last 60, but a stuck key let go always stays (the quickcast timing lines pushed the rare ones out)
+    i := 1
+    while out.Length > 60 && i <= out.Length
+        if InStr(out[i], "stuck key: ")
+            i++
+        else
+            out.RemoveAt(i)
     return out
 }
 ; this session's log lines (from the last "loaded" line), or [] if none

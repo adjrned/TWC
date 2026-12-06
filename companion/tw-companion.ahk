@@ -29,6 +29,7 @@ Thread("Interrupt", 0)
 #Include engine\ChatBox.ahk
 #Include engine\InGame.ahk
 #Include engine\Remap.ahk
+#Include engine\StuckKeys.ahk
 #Include engine\Host.ahk
 #Include engine\Settings.ahk
 #Include engine\Updater.ahk
@@ -44,7 +45,6 @@ Thread("Interrupt", 0)
 #Include ui\WindowScale.ahk
 #Include ui\TimerHud.ahk
 #Include ui\BossTimers.ahk
-#Include ui\LobbyCover.ahk
 #Include ui\Wc3Page.ahk
 #Include ui\ModuleCheck.ahk
 #Include ui\OverlayPanel.ahk
@@ -102,7 +102,7 @@ global toastGui := 0, toastText := 0   ; the themed toast (Toast)
 global freezeDepth := 0                 ; Freeze/Thaw nesting
 
 ; ---- globals ---------------------------------------------------------------
-global version := "1.4.0-beta.8"
+global version := "1.4.0-beta.9"
 global buildCommit := ""       ; filled in by build.ps1 for the exe (the commit it was built from)
 ; toolEnabled: the manual pause (hold Esc); chatting: WC3 chat is open; inGame: in a
 ; game, not a menu. Remaps and macros are live while the tool is on, in a
@@ -186,9 +186,10 @@ buffWatch := BuffWatchEngine(timersHud)
 healthBars := HealthBarsEngine(gameModule)
 gameDisplay := GameDisplayEngine(gameModule)
 bnetLogin := BattleNetLoginEngine(gameModule)
-joinCover := LobbyCover(gameModule, bnetLogin)
 hudCapture := HudCaptureEngine(quickcast, timersHud)
 bossBars := BossTimers(gameModule)
+stuckKeys := StuckKeysEngine()
+stuckKeys.lastKeyAt := () => remap.lastNew.at
 for fn in Extensions.onStart                ; parts loaded besides (their engines), now that the others are
     fn()
 webOverlay := OverlayPanel(updater)
@@ -227,6 +228,7 @@ SetTimer(ChatBoxPoll, 200)     ; and check the chat box on screen
 SetTimer(DialogPoll, 100)      ; a map's dialog on screen: remaps stand aside
 SetTimer(LoaderWatch, 1000)    ; the save list follows the save folder
 SetTimer(InGamePoll, 1000)     ; in a game or in a menu?
+SetTimer(() => stuckKeys.tick(inGame && toolEnabled && WinActive(WarcraftIII)), 250)    ; a modifier left down after you let go (engine\StuckKeys.ahk)
 SetTimer(() => gameModule.check(), 1000)    ; the 1.28 game module, when it's on (soon after the game starts: the Battle.net login waits on it)
 SetTimer(StartUpdateCheck, -4000)         ; source copies follow the beta branch:
 SetTimer(SelfUpdateCheck, 60 * 60000)     ; on start, then once an hour (the user's pick, 2026-10-29; was every 5 minutes)

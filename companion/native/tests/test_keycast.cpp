@@ -93,6 +93,11 @@ int main() {
     syncVk[VK_CONTROL] = 1;
     CHECK(!KeyCast('Q') && presses == 2, "Ctrl+Q: the game's (a control group or so)");
     syncVk[VK_CONTROL] = 0;
+    // the keys passed on to the game, counted by why (the 10 s log line): cooling, empty, Ctrl; keys that don't quickcast not
+    CHECK(g_kcPass[KP_COOLING] >= 1 && g_kcPass[KP_EMPTY] >= 1 && g_kcPass[KP_MODS] == 1 && g_kcPass[KP_CHAT] == 0,
+        "passed on, counted by why: cooling %ld, empty %ld, Ctrl %ld (keys that don't quickcast not counted)", g_kcPass[KP_COOLING], g_kcPass[KP_EMPTY], g_kcPass[KP_MODS]);
+    KcPassLog(g_kcNow() + 20000);
+    CHECK(g_kcPass[KP_COOLING] == 0 && g_kcPass[KP_EMPTY] == 0 && g_kcPass[KP_MODS] == 0, "logged: the counts start again");
     syncVk[VK_SHIFT] = asyncVk[VK_SHIFT] = 1; Idle();
     KeyCast('Q');
     DWORD held = clickFlags;
