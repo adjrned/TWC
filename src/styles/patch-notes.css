@@ -84,6 +84,8 @@ a.pn-subject:hover { text-decoration: underline; }
   padding-bottom: 6px;
 }
 .pn-sub { padding: 6px 0 8px; break-inside: avoid; }
+/* a lone one (one hero, item or monster in the section) takes the whole width, not one column of two */
+.pn-sub:only-child { grid-column: 1 / -1; }
 .pn-sub-head {
   display: inline-flex;
   align-items: center;
