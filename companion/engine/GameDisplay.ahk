@@ -219,7 +219,8 @@ class GameDisplayEngine {
     ; the Fast Menu card's Options, on its own. Checked once a second (push's timer)
     toFront => Integer(Ini(this.section, "toFront", 0))
     setToFront(on) => SetIni(on ? 1 : 0, this.section, "toFront")
-    frontFn := GameDisplayEngine.BringToFront           ; (the checks swap it: no window is activated there)
+    frontFn := (*) => GameDisplayEngine.BringToFront()  ; (the checks swap it: no window is activated there. A lambda:
+                                                        ; the bare static method, called as f(), had no 'this' and threw)
     static BringToFront(*) {
         try {
             if WinGetMinMax(WarcraftIII) = -1

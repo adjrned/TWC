@@ -180,6 +180,8 @@ TwcModuleRun() {
     NumPut("uint", 0, v, Shm.qcState), gameDisplay.frontWatch(), Sleep(5100), NumPut("uint", 1, v, Shm.qcState), f2 := gameDisplay.frontWatch(), f3 := gameDisplay.frontWatch()
     gameDisplay.setToFront(0), NumPut("uint", 0, v, Shm.qcState), gameDisplay.frontWatch(), Sleep(5100), NumPut("uint", 1, v, Shm.qcState), f4 := gameDisplay.frontWatch()
     gameDisplay.frontFn := keepFront
+    ; (the real one is called as f(): it must take no arguments; the bare static method needed 'this' and threw, a user's report)
+    TwcCheck(keepFront.MinParams = 0, "bring to front: the real call takes no arguments (MinParams " keepFront.MinParams ")")
     TwcCheck(!f0 && !f1 && f2 && !f3 && !f4 && fronts = 1, "bring to front: once for a game after 5 s out (" f0 f1 f2 f3 f4 ", " fronts "); not at the first look, a brief gap or when off")
     ; Buff Timers / CD Timers: each its own look; each card's Reset to default puts back only its own (and leaves the allies' option alone)
     keepAllies := timersHud.allies
