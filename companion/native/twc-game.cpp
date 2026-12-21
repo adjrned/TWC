@@ -45,7 +45,7 @@
 static const DWORD BUILD_128F = 7680;
 
 #pragma pack(push, 4)
-// layout 33: one hit of the damage meter's feed (UnitDamage), as the record and the units have it
+// layout 33: one hit of the damage feed (UnitDamage), as the record and the units have it
 static const int DM_RING = 2048, DM_TYPES = 128, DM_NAMES = 2 * DM_TYPES;
 struct DmHit {
     float amount;           // what was dealt (after armor and type)
@@ -107,7 +107,9 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     volatile LONG cmdSeq;   // companion: +1 per command (written last)
     DWORD cmd;              // companion: 1 clear messages, 2 clear chat, 3 multiboard minimise / maximise,
                             //   4 autocast toggle on the command card slot cmdArg (unused since 2026-10-26),
-                            //   5 the cooldown ping of the button under the cursor (layout 18: pingText)
+                            //   5 the cooldown ping of the button under the cursor (layout 18: pingText),
+                            //   6 the same for card slot cmdArg (0-11 row by row, 12-17 the inventory), 7 every
+                            //   card and inventory button on cooldown in one line (layout 47)
     volatile LONG cmdDone;  // module: the command it answered
     DWORD cmdResult;        // module: 1 done, 2 refused (see the log), 3 the game thread didn't run it in time
     // layout 5: health bar size (BarsPass)
@@ -149,7 +151,7 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     DWORD itState;          // module: 0 off, 1 on, 2 waiting (no game yet, or no Storm.dll), 3 refused (see the log)
     DWORD frCount;          // module: text frames made in this game
     DWORD hnOn;             // companion: 1 = health numbers over the health bars (BarExtras)
-    DWORD hnMode;           // companion: 0 current, 1 current / max, 2 percent
+    DWORD hnMode;           // companion: 0 current, 1 current / max, 2 percent, 3 truncated (13k, 1.5M; an older module: as 0)
     DWORD hnState;          // module: as itState
     DWORD mbOn;             // companion: 1 = mana bars under the health bars of units with mana
     float mbHeight;         // companion: the mana bar's height, times the health bar's (0.25-2)
@@ -193,7 +195,7 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     DWORD pingChat;         // module, with command 5: where Enter opens the chat (the Chat dialog's recipient): 0 unknown, 1 all, 2 allies, 3 observers, 4 one player
     // layout 20: how the cooldowns drawn in the game look (every text drawn has a black outline)
     float cdSize;           // companion: their size, times 0.014 (0.75-1.5; 0 = 1)
-    float cdGold;           // companion: gold from this many seconds left down (0 = always white)
+    float cdGold;           // companion: red from this many seconds left down (0 = always white; the name is from when it was gold)
     DWORD cdReady;          // companion: 1 = "Ready" in green for half a second when one is over
     // layout 21
     DWORD cdSweep;          // companion, while cooldowns are drawn: bit 2 = the game's cooldown clock hidden on command card and inventory buttons and our own sweep drawn in its place (bits 1, 4, 8 are retired, never set: the number badge hide, our ring, 'no shade')
@@ -208,7 +210,7 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     DWORD hrFlags[24];      //   1 a buff, 2 an aura, 4 positive (the game shows its name green), 8 hrName is the game's, 16 kept up (as buffFlags 4)
     char hrName[24][48];    //   the game's name for it (its Bufftip, colour codes taken out; UTF-8), "" = none found
     float bfSize;           // companion: the buff seconds' size, times WFE's 0.013 (0.75-1.5; 0 = 1)
-    float bfGold;           // companion: gold from this many seconds left down (0 = always white)
+    float bfGold;           // companion: red from this many seconds left down (0 = always white)
     DWORD bfOpts;           // companion, bits: 1 seconds on auras too (WFE's ISDRAWAURADURATION); 2 (our ring round the buffs) is retired, never set
     // layout 23: a bigger buff bar (BuffBarSizePass; with the widescreen UI on, its UlBuffs)
     float bbScale;          // companion: the buff bar and its icons, times the game's size (1-2; 0 or 1 = the game's own)
@@ -242,7 +244,7 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     DWORD qkState;          // module: 0 off, 1 on (the window is ours), 3 refused (see the log)
     DWORD qkPressed;        // module: buttons pressed this way
     DWORD qkClicked;        //   and of those, clicked at the cursor (the game wanted a target)
-    // layout 29: the damage meter's feed (UnitDamage): what each player's units deal to other players' units
+    // layout 29: the damage feed (UnitDamage): what each player's units deal to other players' units
     DWORD dmOn;             // companion: 1 = watch the damage
     DWORD dmState;          // module: 0 off, 1 on (CUnit's damage entry is ours), 3 refused (see the log)
     volatile LONG dmSeq;    // module: +1 a hit
@@ -264,7 +266,7 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     volatile LONG btNewSeq; // module: +1 a buff's length learned (written first, at [seq & 15])
     DWORD btNewId[16];
     float btNewLen[16];
-    // layout 33: the damage meter's hits one by one (players' units against anyone's, the neutrals' against
+    // layout 33: the damage feed's hits one by one (players' units against anyone's, the neutrals' against
     // players'), the unit types' names, your selection; the map's text lines (DisplayTextToPlayer & co)
     volatile LONG dmRingSeq; // module: hits written in all; hit n is dmRing[n & (DM_RING - 1)], written before the +1
     DmHit dmRing[DM_RING];
@@ -296,6 +298,47 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     DWORD bcWatchAlive;     // module: 1 alive, 0 dead, gone or none
     // layouts 37-42: reserved for a local part (not in git; see the end of this file): 15 words, its own
     DWORD pvData[15];
+    // layout 43: the health numbers' look (the user, 2026-10-31: colours, allies' / enemies' only)
+    DWORD hnWho;            // companion: whose bars get a number, bits: 1 yours, 2 allies, 4 enemies, 8 neutral (creeps); 0 = all
+    DWORD hnColour;         // companion: 0 white, 1 by health (green, yellow, red), 2 its bar's colour, 3 hnCustom
+    DWORD hnCustom;         // companion: the colour of its own, 0xAARRGGBB
+    // layout 44: more reserved for the local part: 16 words, its own
+    DWORD pvMore[16];
+    // layout 45: quickcast keys in a sub menu (a skill that opens one, the Paladin's: WFE's "SA" keybinds)
+    BYTE qkSubVk[12];       // companion: while the card shows a sub menu, the game key of each card slot that
+                            //   quickcasts there, 0 = none (qkVk's card keys aren't used then: the game's)
+    DWORD qkSubSeen;        // module: quickcast keys that came with a sub menu open
+    // layout 46: WFE's Slim Cursor (CursorPass) and its INTERFACE ISINVENTORYCOVER off (UiLayoutPass)
+    DWORD csrOn;            // companion: 1 = the cursor narrowed back to its shape on a wide window
+    DWORD csrState;         // module: 0 off, 1 narrowed, 2 waiting (no cursor model, or the window isn't wide), 3 refused (see the log)
+    DWORD icOn;             // companion: 1 = the inventory cover (over the inventory of a unit that has none) moved off the screen
+    DWORD icState;          // module: 0 off, 1 moved off, 2 waiting for a game, 3 refused (see the log)
+    // layout 48: the chat box as the game has it, for the companion's remaps (FollowChat)
+    DWORD chatState;        // module: 0 no game UI (menus, the lobby, loading), 1 closed, 2 open
+    // layout 49: a map's dialog on screen (DialogDisplay: the teleport menu...), for the companion's remaps
+    DWORD dialogState;      // module: 0 no game UI, 1 none, 2 one shown (its buttons' keys are the game's then)
+    // layout 50: the mana bars' colour (WFE's "Mana Bar:" colour; a user's ask, 2026-11-04)
+    DWORD mbColour;         // companion: 0xAARRGGBB, 0 = MANA_COLOUR
+    // layout 51: straight into the lobby (LoginPass / AfterLoginPass): the join watched and tried again, the steps' times.
+    // blState then also: 9 the game wasn't there (blWhy): trying again after blRetry ms, 10 in the lobby
+    DWORD blScreen;         // module: the menus' screen ([glue+0x180]: 11 the lobby, 15 Battle.net, 16 the chat room, 17 between
+                            //   screens), 0xFFFFFFFF no menus (in a game) or not known
+    DWORD blWindowed;       // module: 1 the game is in a window (a window can go over it), 0 full screen, 2 not known yet
+    DWORD blRetry;          // companion: ms between tries of the join while the game isn't there (0 = no second try)
+    DWORD blRetryFor;       // companion: tries go on for this many ms from the first one
+    DWORD blTries;          // module: tries of the join since this game start
+    DWORD blT[8];           // module: ms from the game's start to each step (0 = not reached): 0 the main menu up, 1 Battle.net
+                            //   clicked, 2 the login screen ready, 3 Logon clicked, 4 Custom Game clicked, 5 the first Join,
+                            //   6 the last Join, 7 the lobby
+    char blWhy[96];         // module: the game's message from the last try that failed (colour codes taken out; "" none)
+    // layout 52: the chat and the trigger messages hidden (MsgHidePass; a user's ask, 2026-11-29)
+    DWORD mhOn;             // companion, bits: 1 the chat hidden, 2 the trigger messages hidden
+    DWORD mhState;          // module: the bits hidden now; | 0x80000000 refused (see the log)
+    // layout 53: the health numbers' size (a user's ask, 2026-11-29)
+    float hnSize;           // companion: times NUM_TEXT (0.75-2; 0 = 1)
+    // layout 54: the menus' cover (removed in 1.4.0-beta.9: the menus only ran on under it); kept so the layout stays
+    DWORD lcOn;             // unused
+    DWORD lcState;          // unused
 };
 #pragma pack(pop)
 
@@ -1137,7 +1180,7 @@ static void __fastcall TimerStartHook(void *timer, int edx, float *timeout, int 
         TimerStartRec &r = g_tsRing[(InterlockedIncrement(&g_tsN) - 1) & 4095];
         r.at = GetTickCount(), r.timeout = timeout ? *timeout : -1, r.periodic = (DWORD)periodic, r.timer = timer, r.code = code;
         if (g_shared->dmOn)
-            DamageTimerStarted(timer, r.timeout, periodic, r.at);      // the damage meter: the spell it was started in
+            DamageTimerStarted(timer, r.timeout, periodic, r.at);      // the damage feed: the spell it was started in
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     ((TimerStartFn)g_tsTramp)(timer, edx, timeout, periodic, code);
@@ -1398,7 +1441,7 @@ static void BuffAppeared(BYTE *unit, DWORD id, bool aura, float left, float tota
     bool fresh = !s || now - s->at > 2000;
     s = s ? s : old;
     s->unit = unit, s->id = id, s->at = now;
-    bool watched = g_tsHooked && (g_shared->itOn & 2);     // (the damage meter watches the timers too)
+    bool watched = g_tsHooked && (g_shared->itOn & 2);     // (the damage feed watches the timers too)
     if (fresh && watched && aura)           // auras only: a buff has its own time (B0BU, a 9999 s passive, took an 8 s timer)
         BuffMatchTimer(unit, id, now);
     if (fresh && watched && g_bsLogs < 16)
@@ -1509,6 +1552,7 @@ static BOOL CALLBACK FindGameWnd(HWND w, LPARAM) {
 static int RunOnGameThread(DWORD cmd);
 static void *GameUi();
 static bool KeyCast(WPARAM vk);
+static void KeyCastLanded();
 // how long a quickcast key waited in the game's message queue before its window got it (the message's
 // time to now; both GetTickCount, ~16 ms steps): every 25, the median and the slowest, logged
 static void KeyQueueTime(DWORD ms) {
@@ -1544,6 +1588,8 @@ static volatile LONG g_dispQueued;
 static int ToggleMultiboard(BYTE *ui);
 static int AutocastToggle(BYTE *ui, DWORD slot);
 static int PingCommand(BYTE *ui);
+static int PingSlot(BYTE *ui, DWORD slot);
+static int PingAllCooldowns(BYTE *ui);
 static void SelfCast();
 static UINT g_selfMsg;              // "TWC_GameThreadSelfCast": run SelfCast on the game thread
 static void FramesPass();
@@ -1554,6 +1600,30 @@ static volatile LONG g_framesQueued;
 static UINT g_sweepMsg;             // "TWC_GameThreadSweeps": redraw the cooldown sweeps between timer reads (SweepsTick)
 static volatile LONG g_sweepQueued;
 static void SweepsTick();
+// A request to the game thread: posted once, its flag cleared when the game thread runs it. A post
+// that never arrives (PostMessage failing, or a message the game's loop takes without passing it on)
+// left the flag set for good, and that pass never ran again: a user's report, 2026-12-02, cooldown
+// numbers and sweeps frozen on the card after the skills were ready. So: a failed post clears the
+// flag at once, and a request not taken within a second is posted again (said the first 3 times).
+static void PostOnce(volatile LONG *flag, UINT msg, const char *what) {
+    static DWORD postedAt[16];
+    static UINT msgs[16];
+    static int lost;
+    int k = 0;
+    while (k < 15 && msgs[k] && msgs[k] != msg)
+        k++;
+    msgs[k] = msg;
+    DWORD now = GetTickCount();
+    if (InterlockedExchange(flag, 1)) {
+        if (now - postedAt[k] < 1000)
+            return;                                 // still on its way
+        if (lost++ < 3)
+            Log("game thread: the %s request wasn't taken in %lu ms (a message lost?): asked again", what, now - postedAt[k]);
+    }
+    postedAt[k] = now;
+    if (!PostMessageA(g_gameWnd, msg, 0, 0))
+        InterlockedExchange(flag, 0);               // not posted: the next round tries again
+}
 
 // the local part's hooks (the end of the file; without it they do nothing)
 static bool PvWants();
@@ -1625,6 +1695,8 @@ static LRESULT CALLBACK GameWndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     // a quickcast key: its button pressed here and the click sent, the key kept from the game (KeyCast),
     // and the character Windows makes of it too (the game reads both)
     static bool dropChar;
+    if (m == WM_LBUTTONUP)
+        KeyCastLanded();
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
         if (PvKey(wp, lp)) {
             dropChar = true;                   // the local part's key: kept from the game
@@ -1747,6 +1819,10 @@ static int RunOnGameThread(DWORD cmd) {
         return AutocastToggle((BYTE *)ui, g_shared->cmdArg);
     if (cmd == 5)
         return PingCommand((BYTE *)ui);
+    if (cmd == 6)
+        return PingSlot((BYTE *)ui, g_shared->cmdArg);
+    if (cmd == 7)
+        return PingAllCooldowns((BYTE *)ui);
     return 2;
 }
 
@@ -1896,14 +1972,14 @@ static void QueueBars() {
     at = now;
     if (!g_shared->hbOn)
         g_barsApplied = false;          // this pass puts them back
-    if (Subclass() && !InterlockedExchange(&g_barsQueued, 1))
-        PostMessageA(g_gameWnd, g_barsMsg, 0, 0);
+    if (Subclass())
+        PostOnce(&g_barsQueued, g_barsMsg, "health bars");
 }
 
 // the timers for the overlay: the game thread reads them (its getters run there)
 static void QueueTimers() {
-    if (g_getUi && Subclass() && !InterlockedExchange(&g_timersQueued, 1))
-        PostMessageA(g_gameWnd, g_timersMsg, 0, 0);
+    if (g_getUi && Subclass())
+        PostOnce(&g_timersQueued, g_timersMsg, "timers");
 }
 
 // -- health bar colours ---------------------------------------------------------------
@@ -2116,6 +2192,18 @@ static DWORD HealthColour(float r) {
     return 0xFF000000 | ((DWORD)(rd * 255) << 16) | ((DWORD)(g * 255) << 8);
 }
 
+// whose a unit is: 0 yours, 1 an ally's, 2 an enemy's, 3 neutral hostile (player 13, the creeps), 4 neutral passive
+// (player 16); -1 not known (no game state)
+static int OwnerClass(BYTE *unit, BYTE **stateOut = nullptr) {
+    int owner = *(int *)(unit + UNIT_OWNER);
+    BYTE *state = *(BYTE **)(g_base + RVA_PLAYERS);
+    int local = state ? *(short *)(state + 0x28) : -1;
+    if (stateOut)
+        *stateOut = state;
+    if (!state || owner < 0 || owner > 15 || local < 0 || local > 15)
+        return -1;
+    return owner == local ? 0 : owner == 12 ? 3 : owner == 15 ? 4 : Allied(state, local, owner) ? 1 : 2;
+}
 static DWORD BarColour(BYTE *unit) {
     if (g_shared->hcMode == 1) {
         float hp = 0;
@@ -2133,10 +2221,10 @@ static DWORD BarColour(BYTE *unit) {
         logged = true;
         Log("health bar colours: game state %p, local player %d, %d players; the first bar's owner %d", state, local, players, owner);
     }
-    if (!state || owner < 0 || owner > 15 || local < 0 || local > 15)
+    int k = OwnerClass(unit);
+    if (k < 0)
         return 0;
-    const DWORD *c = g_shared->hcColours;
-    DWORD r = owner == local ? c[0] : owner == 12 ? c[3] : owner == 15 ? c[4] : Allied(state, local, owner) ? c[1] : c[2];
+    DWORD r = g_shared->hcColours[k];
     return r >> 24 ? r : PlayerColour(state, owner);
 }
 
@@ -2483,7 +2571,7 @@ static void TextAt(BYTE *t, int pt, float x, float y) {
 // Better seen than WFE's (which puts four black copies under white): every text has a
 // full black outline, eight copies around it (the game's text frames have only one
 // drop shadow, and its font flags no outline); cooldowns can be bigger (cdSize), turn
-// gold near the end (cdGold) and say "Ready" in green for half a second when over
+// red near the end (cdGold, the name kept) and say "Ready" in green for half a second when over
 // (cdReady); the buffs' seconds the same with bfSize / bfGold, and on auras with bfOpts 1.
 // The copies go first, so the text is drawn over them.
 static const int OUTLINES = 8;
@@ -2491,7 +2579,7 @@ struct TimerSlot { BYTE *btn, *text, *out[OUTLINES]; char shown[12]; float heigh
 static TimerSlot g_tCd[12], g_tBuff[16], g_tItem[6];
 static BYTE *g_framesUi;            // the game UI the text frames belong to (another one: they're gone)
 static const float OUTLINE = 0.0008f, CD_TEXT = 0.014f, BUFF_TEXT_Y = -0.0115f, READY_SIZE = 0.75f;
-static const DWORD WHITE = 0xFFFFFFFF, BLACK = 0xFF000000, GOLD = 0xFFFFCC00, GREEN = 0xFF40FF40;
+static const DWORD WHITE = 0xFFFFFFFF, BLACK = 0xFF000000, WARN = 0xFFFF4040, GREEN = 0xFF40FF40;   // WARN: red near the end (was gold, the user 2026-11-01)
 static const float OUT_DIR[OUTLINES][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 0.7f, 0.7f }, { -0.7f, 0.7f }, { 0.7f, -0.7f }, { -0.7f, -0.7f } };
 // WFE's [BUFFUI] TEXTSIZE 0.013, 0.0105 with its Upgraded UI on and the buff bar not raised;
 // times bfSize (0.75-1.5), as the cooldowns' cdSize
@@ -2582,7 +2670,7 @@ static void SlotDraw(BYTE *ui, TimerSlot &s, BYTE *btn, float left, bool buff) {
         s.btn = btn;
     }
     float gold = buff ? g_shared->bfGold : g_shared->cdGold;
-    DWORD c = ready ? GREEN : gold > 0 && left <= gold ? GOLD : WHITE;
+    DWORD c = ready ? GREEN : gold > 0 && left <= gold ? WARN : WHITE;
     if (c != s.colour)
         TextColour(s.text, c), s.colour = c;
     if (strcmp(t, s.shown)) {
@@ -3037,8 +3125,7 @@ static void QueueSweeps() {
     if (!g_swAny || now - at < 16 || !g_gameWnd || !g_sweepMsg)
         return;
     at = now;
-    if (!InterlockedExchange(&g_sweepQueued, 1))
-        PostMessageA(g_gameWnd, g_sweepMsg, 0, 0);
+    PostOnce(&g_sweepQueued, g_sweepMsg, "sweeps");
 }
 
 // -- health numbers and mana bars ------------------------------------------------------
@@ -3048,7 +3135,7 @@ static void QueueSweeps() {
 // it (WFE's 0.002 gap), filled and coloured like WFE's.
 // shown: the health bar's own visibility, from [+0x94] when the entry is made (WFE's
 // test), then from the game's hide / show calls only
-struct BarExtra { BYTE *bar, *mana, *text; char last[32]; bool shown, manaShown, textShown; };   // last: the number shown
+struct BarExtra { BYTE *bar, *mana, *text; char last[32]; bool shown, manaShown, textShown; DWORD colour; float height; };   // last: the number shown; colour: its (0 not known); height: its font's (0 not known)
 static const int BX_N = 2048;
 static BarExtra g_bx[BX_N];         // open addressing on the bar's address
 static int g_bxCount;
@@ -3058,6 +3145,11 @@ static BYTE *g_textHide[BX_N];      // numbers of bars that went away: hidden on
 static int g_textHideN;
 static bool g_manaBad;              // a mana bar didn't check out: no more of them
 static const float NUM_TEXT = 0.0085f, NUM_Y = 0.0008f, MANA_GAP = 0.002f;
+// the numbers' font height: NUM_TEXT times hnSize (0.75-2, layout 53; else 1)
+static float NumTextHeight() {
+    float k = g_shared->hnSize;
+    return NUM_TEXT * (k >= 0.75f && k <= 2 ? k : 1);
+}
 static const DWORD MANA_COLOUR = 0xFF2060FF;
 
 typedef DWORD(__fastcall *BarFn)(void *, int);
@@ -3176,7 +3268,7 @@ static void ManaUpdate(BarExtra *e, BYTE *unit, float cur, float max, bool shown
         Game(RVA_REGION_HIDE, *(BYTE **)(m + BAR_TEXT));
     BYTE *fill = *(BYTE **)(m + BAR_FILL);
     if (fill && IsGameCode(*(BYTE **)(*(BYTE **)fill + 0x24))) {
-        DWORD c = MANA_COLOUR;
+        DWORD c = g_shared->mbColour ? g_shared->mbColour : MANA_COLOUR;
         fill[0x68] = (BYTE)(c >> 24), fill[0x69] = (BYTE)c, fill[0x6a] = (BYTE)(c >> 8), fill[0x6b] = (BYTE)(c >> 16);
         Virt(fill, 0x24);
     }
@@ -3184,9 +3276,25 @@ static void ManaUpdate(BarExtra *e, BYTE *unit, float cur, float max, bool shown
         (shown ? g_gameBarShow : g_gameBarHide)(m, 0), e->manaShown = shown;
 }
 
+// 13000 -> 13k, 1599 -> 1.5k, 2340000 -> 2.3M: cut, never rounded up (a decimal under 10 of the unit)
+static void ShortNumber(int c, char *b, size_t n) {
+    static const struct { int unit; char sfx; } U[] = { { 1000000000, 'B' }, { 1000000, 'M' }, { 1000, 'k' } };
+    for (auto &u : U)
+        if (c >= u.unit) {
+            int whole = c / u.unit, tenth = c % u.unit / (u.unit / 10);
+            if (whole < 10 && tenth)
+                sprintf_s(b, n, "%d.%d%c", whole, tenth, u.sfx);
+            else
+                sprintf_s(b, n, "%d%c", whole, u.sfx);
+            return;
+        }
+    sprintf_s(b, n, "%d", c);
+}
 static void NumberText(int mode, float cur, float max, char *b, size_t n) {
     int c = (int)ceilf(cur);
-    if (mode == 2)
+    if (mode == 3)
+        ShortNumber(c, b, n);
+    else if (mode == 2)
         sprintf_s(b, n, "%d%%", (int)ceilf(cur * 100 / max));
     else if (mode == 1)
         sprintf_s(b, n, "%d / %d", c, (int)max);
@@ -3194,24 +3302,54 @@ static void NumberText(int mode, float cur, float max, char *b, size_t n) {
         sprintf_s(b, n, "%d", c);
 }
 
-static void NumberUpdate(BarExtra *e, BYTE *ui, float cur, float max, bool shown) {
+// whose bars get a number (hnWho: 1 yours, 2 allies, 4 enemies, 8 neutral; 0 or not known: all)
+static bool NumberWanted(BYTE *unit) {
+    DWORD who = g_shared->hnWho;
+    int k = who ? OwnerClass(unit) : -1;
+    static const DWORD BIT[5] = { 1, 2, 4, 8, 8 };
+    return k < 0 || (who & BIT[k]) != 0;
+}
+// a number's colour: white, by health, its bar's (the bar colours' own, or the owner's player colour), or one of its own
+static DWORD NumberColour(BYTE *unit, float cur, float max) {
+    DWORD c = 0;
+    switch (g_shared->hnColour) {
+    case 1: c = max > 0 ? HealthColour(cur / max) : 0; break;
+    case 2: c = BarColour(unit); break;
+    case 3: c = g_shared->hnCustom ? 0xFF000000 | g_shared->hnCustom : 0; break;
+    }
+    return c ? c : 0xFFFFFFFF;
+}
+static void NumberUpdate(BarExtra *e, BYTE *ui, BYTE *unit, float cur, float max, bool shown) {
     if (!e->text) {
-        e->text = g_textPoolN ? g_textPool[--g_textPoolN] : NewText(ui, 0, NUM_TEXT, 0xFFFFFFFF);
+        bool fresh = !g_textPoolN;
+        e->text = g_textPoolN ? g_textPool[--g_textPoolN] : NewText(ui, 0, NumTextHeight(), 0xFFFFFFFF);
         if (!e->text)
             return;
-        e->last[0] = 0, e->textShown = false;
+        e->last[0] = 0, e->textShown = false, e->colour = fresh ? 0xFFFFFFFF : 0;     // (a pooled one: whatever it last had)
+        e->height = fresh ? NumTextHeight() : 0;
         if (!g_shared->hnCount++) {
             static int logs;
             if (logs++ < 3)
                 Log("health numbers: the first one %p (for the bar %p)", e->text, e->bar);
         }
     }
+    float h = NumTextHeight();
+    if (e->height != h) {                   // another size (hnSize), or a pooled frame of a size not known
+        Game(RVA_SET_FONT, e->text, { (DWORD)FontPath(), F(h), 0 });
+        e->height = h, e->last[0] = 0;      // its text set again: laid out at the new size
+        static int logs;
+        if (logs++ < 2)
+            Log("health numbers: font height %.4f (x%.2f)", h, h / NUM_TEXT);
+    }
     char t[sizeof(e->last)];
-    NumberText(g_shared->hnMode <= 2 ? (int)g_shared->hnMode : 0, cur, max, t, sizeof(t));
+    NumberText(g_shared->hnMode <= 3 ? (int)g_shared->hnMode : 0, cur, max, t, sizeof(t));
     if (strcmp(t, e->last)) {
         TextSet(e->text, t);
         strcpy_s(e->last, t);
     }
+    DWORD c = NumberColour(unit, cur, max);
+    if (c != e->colour)
+        TextColour(e->text, c), e->colour = c;
     BYTE *pos = *(BYTE **)(e->bar + BAR_POS);
     if (pos)
         TextAt(e->text, PT_BOTTOM, *(float *)(pos + 4), *(float *)(pos + 8) + NUM_Y);
@@ -3257,12 +3395,13 @@ static void BarExtras(BYTE *bar, BYTE *unit) {
             e->mana = nullptr;
         }
         BYTE *ui = hn ? (BYTE *)GameUi() : nullptr;
-        if (hn && ui && ui == g_framesUi && unit && UnitStat(unit, UNIT_HP, UNIT_MAXHP_HANDLE, &cur, &max)) {
-            NumberUpdate(e, ui, cur, max, shown);
+        bool want = hn && unit && NumberWanted(unit);
+        if (want && ui && ui == g_framesUi && UnitStat(unit, UNIT_HP, UNIT_MAXHP_HANDLE, &cur, &max)) {
+            NumberUpdate(e, ui, unit, cur, max, shown);
             if (*(BYTE **)(bar + BAR_TEXT))             // the bar's own text, a dark copy beside ours: hidden as WFE does (0x100796a1)
                 Game(RVA_REGION_HIDE, *(BYTE **)(bar + BAR_TEXT));
         }
-        else if (e->text && (!hn || ui == g_framesUi))
+        else if (e->text && (!want || ui == g_framesUi))
             NumberDrop(e);
         if (!e->mana && !e->text)
             BxRemove(e);
@@ -3454,8 +3593,8 @@ static void QueueFrames() {
     if (!g_getUi || now - at < 100 || !FramesWork())
         return;
     at = now;
-    if (Subclass() && !InterlockedExchange(&g_framesQueued, 1))
-        PostMessageA(g_gameWnd, g_framesMsg, 0, 0);
+    if (Subclass())
+        PostOnce(&g_framesQueued, g_framesMsg, "frames");
 }
 
 // -- the portrait's HP / mana lines with regen ------------------------------------------
@@ -3696,8 +3835,8 @@ static void FollowPortrait() {
         }
     }
     if (g_prSites) {
-        if ((on && !g_portraitBad) != g_portraitHooked && Subclass() && !InterlockedExchange(&g_prQueued, 1))
-            PostMessageA(g_gameWnd, g_prMsg, 0, 0);
+        if ((on && !g_portraitBad) != g_portraitHooked && Subclass())
+            PostOnce(&g_prQueued, g_prMsg, "portrait");
         if (g_prSitesBad)
             refused = true, g_shared->prState = 3;
     } else if (g_portraitSlot) {
@@ -4131,7 +4270,7 @@ static int PingBuff(BYTE *ui, BYTE *ind) {
     sprintf_s(state, t[0] ? "%s s left" : "active", t);
     if (t[0] && strchr(t, ':'))
         sprintf_s(state, "%s left", t);
-    sprintf_s(g_shared->pingText, who[0] ? "%s >> %s | %s" : "%s%s | %s", who, name, state);
+    _snprintf_s(g_shared->pingText, sizeof(g_shared->pingText), _TRUNCATE, who[0] ? "%s >> %s | %s" : "%s%s | %s", who, name, state);
     g_shared->pingChat = ChatRecipient(ui);
     static int logs;
     if (logs++ < 3)
@@ -4158,7 +4297,7 @@ static void FsText(BYTE *fs, char *out, size_t n) {
         out[--l] = 0;
 }
 // a ping's number, short (the user, 2026-10-31: TWRPG's HP runs into the millions): 812, 45.6K, 1.23M, 250M
-// (3 figures at most, trailing zeros dropped: 2M, not 2.00M), as the damage meter writes them
+// (3 figures at most, trailing zeros dropped: 2M, not 2.00M), short
 static void ShortNum(float v, char *out, size_t n) {
     static const struct { float at; char u; } UNITS[] = { { 1e9f, 'B' }, { 1e6f, 'M' }, { 1e3f, 'K' } };
     for (const auto &u : UNITS)
@@ -4217,23 +4356,92 @@ static int PingStats(BYTE *ui, BYTE *f, int kind) {
             return 2;
         sprintf_s(body, b[0] ? "%s %s %s" : "%s %s", kind == HOVER_DAMAGE ? "Damage" : "Armor", a, b);
     }
-    sprintf_s(g_shared->pingText, head[0] ? "%s >> %s" : "%s%s", head, body);
+    _snprintf_s(g_shared->pingText, sizeof(g_shared->pingText), _TRUNCATE, head[0] ? "%s >> %s" : "%s%s", head, body);
     g_shared->pingChat = ChatRecipient(ui);
     static int logs;
     if (logs++ < 4)
         Log("ping: \"%s\" (%s, unit %p)", g_shared->pingText, kind == HOVER_PORTRAIT ? "the portrait" : kind == HOVER_HERO ? "the hero icon" : kind == HOVER_DAMAGE ? "the damage icon" : "the armor icon", unit);
     return 1;
 }
+static int PingButton(BYTE *ui, BYTE *btn);
 // command 5, on the game thread: 1 pingText written, 2 nothing to ping
 static int PingCommand(BYTE *ui) {
     g_shared->pingText[0] = 0, g_shared->pingChat = 0;
     __try {
         int kind;
-        BYTE *btn = Hovered(ui, &kind), *data = btn && kind == HOVER_BUTTON ? *(BYTE **)(btn + 0x190) : nullptr;
+        BYTE *btn = Hovered(ui, &kind);
         if (btn && kind == HOVER_BUFF)
             return PingBuff(ui, btn);
         if (btn && kind >= HOVER_DAMAGE)
             return PingStats(ui, btn, kind);
+        return btn && kind == HOVER_BUTTON ? PingButton(ui, btn) : 2;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("ping: reading the button faulted");
+        g_shared->pingText[0] = 0;
+        return 2;
+    }
+}
+// a card slot (0-11, row by row) or an inventory slot (12-17) of the selected unit
+static BYTE *SlotButton(BYTE *ui, DWORD slot) {
+    if (slot >= 12)
+        return slot < 18 ? ItemButton(ui, slot - 12) : nullptr;
+    BYTE *card = P(ui, 0x3c8);
+    if (!card)
+        return nullptr;
+    int rows = *(int *)(card + 0x124), cols = *(int *)(card + 0x128), r = slot / 4, c = slot % 4;
+    return rows > 0 && rows <= 3 && cols > 0 && cols <= 4 && r < rows && c < cols ? GridButton(card, r, c) : nullptr;
+}
+// command 6 (layout 47): a slot's ping by key, the line as command 5's for that button
+static int PingSlot(BYTE *ui, DWORD slot) {
+    g_shared->pingText[0] = 0, g_shared->pingChat = 0;
+    __try {
+        BYTE *btn = SlotButton(ui, slot);
+        return btn ? PingButton(ui, btn) : 2;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("ping: reading slot %lu faulted", slot);
+        g_shared->pingText[0] = 0;
+        return 2;
+    }
+}
+// command 7 (layout 47): "<unit> >> On cooldown: Holy Light 7, Divine Shield 40, Potion 20" (the card, then
+// the inventory), "<unit> >> Nothing on cooldown" when none is
+static int PingAllCooldowns(BYTE *ui) {
+    g_shared->pingText[0] = 0, g_shared->pingChat = 0;
+    __try {
+        char who[64] = "", list[112] = "";
+        PanelName(ui, who, sizeof(who));
+        int n = 0;
+        for (DWORD slot = 0; slot < 18; slot++) {
+            BYTE *btn = SlotButton(ui, slot), *data = btn ? *(BYTE **)(btn + 0x190) : nullptr;
+            float left = 0, total = 0;
+            if (!data || !PageIs(data + DATA_NAME, READ) || (ButtonCooldown(btn, &left, &total), !(left > 0)))
+                continue;
+            char name[48], t[12];
+            PlainText((const char *)(data + DATA_NAME), name, sizeof(name));
+            TimeText(left, t, sizeof(t), (g_shared->tmMinutes & MIN_COOLDOWNS) != 0);
+            if (!name[0] || !t[0])
+                continue;
+            size_t o = strlen(list);
+            _snprintf_s(list + o, sizeof(list) - o, _TRUNCATE, "%s%s %s", n ? ", " : "", name, t);
+            n++;
+        }
+        _snprintf_s(g_shared->pingText, sizeof(g_shared->pingText), _TRUNCATE, who[0] ? "%s >> %s%s" : "%s%s%s", who,
+            n ? "On cooldown: " : "Nothing on cooldown", list);
+        g_shared->pingChat = ChatRecipient(ui);
+        static int logs;
+        if (logs++ < 3)
+            Log("ping: \"%s\" (every cooldown: %d)", g_shared->pingText, n);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("ping: reading the cooldowns faulted");
+        g_shared->pingText[0] = 0;
+        return 2;
+    }
+}
+// an ability or item button's line: "<unit> >> <ability> | Cooldown: 7", "| Ready!" or "| Not enough mana!"
+static int PingButton(BYTE *ui, BYTE *btn) {
+    BYTE *data = btn ? *(BYTE **)(btn + 0x190) : nullptr;
+    __try {
         if (!data || !PageIs(data + DATA_NAME, READ))
             return 2;
         char ability[64], who[64] = "", t[12];
@@ -4254,7 +4462,7 @@ static int PingCommand(BYTE *ui) {
         bool noMana = cost > 0 && mana >= 0 && (float)cost > mana;
         char state[40];
         sprintf_s(state, "%s%s%s", noMana ? "Not enough mana!" : t[0] ? "Cooldown:" : "Ready!", t[0] ? " " : "", t);
-        sprintf_s(g_shared->pingText, who[0] ? "%s >> %s | %s" : "%s%s | %s", who, ability, state);
+        _snprintf_s(g_shared->pingText, sizeof(g_shared->pingText), _TRUNCATE, who[0] ? "%s >> %s | %s" : "%s%s | %s", who, ability, state);
         g_shared->pingChat = ChatRecipient(ui);
         static int logs;
         if (logs++ < 3)
@@ -4482,7 +4690,7 @@ static void FollowUnitTip() {
         g_shared->utState = g_utHooked ? 1 : 0;
 }
 
-// -- the damage meter's feed -------------------------------------------------------------
+// -- the damage feed -------------------------------------------------------------------
 // Every damage to a unit goes through its vtable +0x120 (CUnit's +0x6cf530, the only pointer to
 // it the slot +0xb68a34; 76 indirect callers: attacks, missiles, abilities, UnitDamageTarget
 // +0x24ae80): thiscall(target, float *dealt, record, a3, a4), ret 0x10. It writes what was
@@ -4694,7 +4902,7 @@ static void NoCauseLog(BYTE *src, const DmCause &c, DWORD now) {
         if (t)
             sprintf_s(tm, "in a %.2f s %s map timer started %.1f s before with no spell", t->timeout, t->periodic ? "periodic" : "one-shot", (now - t->at) / 1000.0);
         else
-            sprintf_s(tm, "in a map timer started before the meter was on (or not by +27C160)");
+            sprintf_s(tm, "in a map timer started before the feed was on (or not by +27C160)");
     }
     Log("damage: a spell hit with no cause of its own (%s '%s'): trigger event %lu, %s, %d hits deep; %s", (*(DWORD *)(src + 0x30) >> 24) - 'A' < 26 ? "hero" : "unit",
         IdText(*(DWORD *)(src + 0x30)).s, EventNow(), tm, g_dmDepth, c.how == DMA_COOLDOWN ? "guessed by the last cooldown" : "nothing cooling down either");
@@ -4706,6 +4914,7 @@ static void DamageSeen(BYTE *target, BYTE *rec, float dealt, const DmCause &c) {
     if (!IsUnit(src) || !IsUnit(target))
         return;
     int from = *(int *)(src + UNIT_OWNER), to = *(int *)(target + UNIT_OWNER);
+    PvHit(src, target, dealt, c.ab, (*(DWORD *)(rec + REC_FLAGS) & 0x100) != 0);     // (every hit: a spell's dummies are neutral)
     if (from < 0 || from > 15 || to < 0 || to > 15 || from == to || from > 11 && to > 11)
         return;                             // one side a player: 12-15 are the neutrals (the creeps among themselves aren't anyone's)
     if (from <= 11) {                       // dealt: players only (the creeps' "Player 13" row, the user's screenshot)
@@ -4726,7 +4935,6 @@ static void DamageSeen(BYTE *target, BYTE *rec, float dealt, const DmCause &c) {
     DWORD ab = spell ? c.ab : 0;
     h.how = spell ? c.how : DMA_NONE;
     g_shared->dmRingAbility[n & (DM_RING - 1)] = ab;
-    PvHit(src, target, dealt, spell ? c.ab : 0, (fl & 0x100) != 0);
     InterlockedExchange(&g_shared->dmRingSeq, n + 1);
     DamageType(st), DamageType(tt), DamageType(ab);
     static int abLogs[6];
@@ -4915,7 +5123,7 @@ static void DamageNames() {
             logs++, Log("damage: reading the player names faulted (after:%s)", o ? b : " none");
     }
 }
-// your selection's active unit (for the meter's "this target" filter), read by the worker
+// your selection's active unit (a reader's "this target" filter), read by the worker
 static void DamageSelection() {
     BYTE *unit = nullptr;
     __try {
@@ -4932,11 +5140,11 @@ static void DamageSelection() {
     g_shared->dmSelUnit = (DWORD)unit;
 }
 
-// -- the map's text lines (the damage meter's cross-check with the map's own total) -----------
+// -- the map's text lines (a cross-check of the damage feed with the map's own total) ----------
 // DisplayTextToPlayer (+0x22ff30), DisplayTimedTextFromPlayer (+0x22ffe0) and DisplayTimedTextToPlayer
 // (+0x2300c0) check the player is you (+0x299400), then each calls the game UI's text line +0x3a8eb0
 // thiscall(ui, float x, float y, const char *text, float secs, DWORD colour), ret 0x14 (its only 3
-// callers: +0x22ffd3, +0x23009d, +0x230123). While the meter is on those calls are pointed at
+// callers: +0x22ffd3, +0x23009d, +0x230123). While the feed is on those calls are pointed at
 // MapTextHook: the game's own first, then the line is kept in mtText (the codes out) and the first
 // ones logged, so the map's damage line can be found (TWRPG's damage ability: "text shown in the
 // game, not the chat", the user's word). Rewritten on the game thread, put back off and on unload.
@@ -4983,7 +5191,7 @@ static bool MapTextSites(bool on) {
     Log(on ? "map text: on (the 3 DisplayText natives' lines are read)" : "map text: off (the calls are the game's again)");
     return true;
 }
-// on the game thread: with the damage meter
+// on the game thread: with the damage feed
 static void MapTextPass() {
     bool on = g_shared->dmOn && !g_mtBad;
     if (on != g_mtHooked && (!on || FnStart(RVA_UI_TEXT)) && !MapTextSites(on))
@@ -5018,7 +5226,7 @@ static void FollowDamage(DWORD now) {
         checked = 2, g_shared->dmState = 3;
     else if (g_shared->dmState != 3)
         g_shared->dmState = g_dmHooked ? 1 : 0;
-    // the map timers (the spells they were started in): refused, the meter goes on without them
+    // the map timers (the spells they were started in): refused, the feed goes on without them
     static int timers;              // 1 checked out, 2 refused
     if (checked == 1 && on && !timers) {
         char rtti[64] = "";
@@ -5265,12 +5473,151 @@ static int FpsOption(DWORD want) {
     }
 }
 
+// Vsync off with it, as WFE's 0x1004a340 (its ISVSYNC off): the game's present setup +172710
+// (thiscall(renderer, D3DPRESENT_PARAMETERS *), ret 4: 0x38 bytes, cleared first) always leaves
+// PresentationInterval [+0x34] 0, D3D's DEFAULT = wait for the vertical blank, fullscreen and windowed
+// (1.28 has no vsync option): the frame rate held to the refresh rate and a frame or two of input lag
+// with only the limiter's byte (a user's report, 2026-11-04: none with WFE). WFE detours it at start
+// and writes IMMEDIATE (0x80000000). Here its two calls that hand the setup to D3D go through ours,
+// +17249f (CreateDevice, vt+0x40 of [renderer+0x59c]) and +1729a6 (Reset after a lost device); the
+// third, +1760ba (a windowed resize's render target), presents nothing. The device is made before
+// we're in, so it's reset to take it: windowed ([renderer+0xac] 2 or 3, +169880), the game's own
+// flag [renderer+0x73c] (set by +16c7c5 when the window changes; its device check, renderer vtable
+// +0x38 = +1728c0, resets on its next frame); fullscreen has none, so that check's own reset
+// (+172997): +172600(0) lets go of the device's resources, the setup, device->Reset (vt+0x40),
+// +1754a0 makes them again. The renderer: [+d1aca8] (WFE's [0x1013ba38]), vtable +a7dcac.
+static const DWORD RVA_RENDERER = 0xd1aca8, RVA_RENDERER_VT = 0xa7dcac, RVA_PP_SETUP = 0x172710, RVA_DEV_RELEASE = 0x172600, RVA_DEV_RESTORE = 0x1754a0;
+static const DWORD PP_SITES[2] = { 0x17249f, 0x1729a6 };
+static const DWORD R_DEVICE = 0x5a0, R_WINDOW_MODE = 0xac, R_RESET_WANTED = 0x73c, PP_INTERVAL = 0x34, PP_SIZE = 0x38;
+static const DWORD D3D_INTERVAL_IMMEDIATE = 0x80000000, D3DERR_NOTRESET = 0x88760869;
+typedef DWORD(__fastcall *PpSetupFn)(void *, int, BYTE *);
+typedef HRESULT(__stdcall *DevResetFn)(void *, BYTE *);
+typedef HRESULT(__stdcall *DevTestFn)(void *);
+typedef HRESULT(__stdcall *DevSwapFn)(void *, UINT, void **);
+typedef HRESULT(__stdcall *SwapParamsFn)(void *, BYTE *);
+typedef ULONG(__stdcall *ReleaseFn)(void *);
+static bool g_vsHooked;             // the two calls go through PpSetupHook
+static volatile LONG g_vsOff;       // the setups made now: vsync off
+static bool g_vsApplied;            // the device was reset for vsync off (else it has the game's)
+static bool g_vsRefused;
+static DWORD g_vsAskedAt;           // when we last asked for a reset (0 = its outcome seen)
+static DWORD __fastcall PpSetupHook(void *r, int, BYTE *pp) {
+    DWORD v = ((PpSetupFn)(g_base + RVA_PP_SETUP))(r, 0, pp);
+    if (g_vsOff && pp)
+        *(DWORD *)(pp + PP_INTERVAL) = D3D_INTERVAL_IMMEDIATE;
+    return v;
+}
+// the two calls to ours, or back (the game thread, and on unload)
+static bool VsSites(bool on) {
+    const BYTE *from = on ? g_base + RVA_PP_SETUP : (BYTE *)PpSetupHook, *to = on ? (BYTE *)PpSetupHook : g_base + RVA_PP_SETUP;
+    for (DWORD rva : PP_SITES) {
+        BYTE *s = g_base + rva;
+        if (s[0] != 0xE8 || (SiteTarget(s) != from && SiteTarget(s) != to)) {
+            Log("FPS: the call at +%06lX isn't the game's present setup (+%06lX) any more: vsync left to the game", rva, RVA_PP_SETUP);
+            return false;
+        }
+    }
+    for (DWORD rva : PP_SITES) {
+        BYTE *s = g_base + rva;
+        LONG rel = (LONG)(to - (s + 5));
+        if (SiteTarget(s) != to && !WriteCode(s + 1, (const BYTE *)&rel, 4)) {
+            Log("FPS: writing the call at +%06lX failed", rva);
+            return false;
+        }
+    }
+    g_vsHooked = on;
+    return true;
+}
+// the renderer, if it's the D3D one (-opengl has its own)
+static BYTE *Renderer() {
+    BYTE *r = *(BYTE **)(g_base + RVA_RENDERER);
+    return r && PageIs(r, READ) && *(DWORD *)r == (DWORD)(g_base + RVA_RENDERER_VT) && *(BYTE **)(r + R_DEVICE) ? r : nullptr;
+}
+// the device reset for the setting now: 1 asked / done, 0 no renderer yet, -1 faulted
+static int VsReset() {
+    __try {
+        BYTE *r = Renderer();
+        if (!r)
+            return 0;
+        DWORD mode = *(DWORD *)(r + R_WINDOW_MODE);
+        if (mode == 2 || mode == 3) {
+            *(DWORD *)(r + R_RESET_WANTED) = 1;
+            Log("FPS: vsync %s: the game resets its device on its next frame (windowed)", g_vsOff ? "off" : "back to the game's");
+        } else {
+            BYTE *dev = *(BYTE **)(r + R_DEVICE), pp[PP_SIZE];
+            Game(RVA_DEV_RELEASE, r, { 0 });
+            PpSetupHook(r, 0, pp);
+            HRESULT hr = ((DevResetFn)(*(void ***)dev)[16])(dev, pp);
+            if (hr == 0)
+                Game(RVA_DEV_RESTORE, r);
+            Log("FPS: vsync %s: the device reset (fullscreen): %08lX%s", g_vsOff ? "off" : "back to the game's", (DWORD)hr, hr ? " (the game's own check resets it again)" : "");
+        }
+        g_vsAskedAt = GetTickCount() | 1;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+// a second after a reset we asked for: what the device presents with now (its swap chain's own
+// setup); still not reset (a failed Reset leaves it lost): vsync back to the game's, for good
+static void VsCheck() {
+    if (!g_vsAskedAt || GetTickCount() - g_vsAskedAt < 1000)
+        return;
+    g_vsAskedAt = 0;
+    __try {
+        BYTE *r = Renderer();
+        if (!r)
+            return;
+        void *dev = *(void **)(r + R_DEVICE), *sc = nullptr;
+        HRESULT t = ((DevTestFn)(*(void ***)dev)[3])(dev);
+        DWORD iv = 0xffffffff;
+        if (t == 0 && ((DevSwapFn)(*(void ***)dev)[14])(dev, 0, &sc) == 0 && sc) {
+            BYTE pp[PP_SIZE] = {};
+            if (((SwapParamsFn)(*(void ***)sc)[9])(sc, pp) == 0)
+                iv = *(DWORD *)(pp + PP_INTERVAL);
+            ((ReleaseFn)(*(void ***)sc)[2])(sc);
+        }
+        Log("FPS: the device presents with interval %08lX (%s; device %08lX)", iv,
+            iv == D3D_INTERVAL_IMMEDIATE ? "at once, no vsync" : iv == 0 || iv == 1 ? "at the vertical blank" : "not read", (DWORD)t);
+        if ((DWORD)t == D3DERR_NOTRESET && g_vsOff) {
+            g_vsOff = 0, g_vsRefused = true;
+            *(DWORD *)(r + R_RESET_WANTED) = 1;
+            Log("FPS: the device wasn't reset with vsync off: back to the game's (its next reset)");
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+static bool VsWork() { return (!g_vsRefused && (g_shared->fpsOn != 0) != g_vsApplied) || g_vsAskedAt; }
+static void VsPass() {
+    VsCheck();
+    if (g_vsRefused || (g_shared->fpsOn != 0) == g_vsApplied)
+        return;
+    bool on = g_shared->fpsOn != 0;
+    if (on && !g_vsHooked) {
+        if (!FnStart(RVA_PP_SETUP) || !FnStart(RVA_DEV_RELEASE) || !FnStart(RVA_DEV_RESTORE) || !VsSites(true)) {
+            g_vsRefused = true;
+            Log("FPS: vsync refused (the present setup isn't where 1.28f has it): the frame rate stays held to the refresh rate");
+            return;
+        }
+        Log("FPS: the present setup +%06lX goes through ours at +%06lX and +%06lX (vsync off)", RVA_PP_SETUP, PP_SITES[0], PP_SITES[1]);
+    }
+    g_vsOff = on;
+    int r = VsReset();
+    if (r == 1)
+        g_vsApplied = on;
+    else if (r < 0) {
+        g_vsOff = 0, g_vsRefused = true;
+        Log("FPS: the device reset faulted: vsync left to the game");
+    }
+}
+
 static bool FpsWork() {
-    return g_shared->fpsOn ? !g_fpsPatched || FpsLimit() != g_fpsSetTo : g_fpsPatched || g_fpsSetTo;
+    return (g_shared->fpsOn ? !g_fpsPatched || FpsLimit() != g_fpsSetTo : g_fpsPatched || g_fpsSetTo) || VsWork();
 }
 
 static void FpsPass() {
     static bool refused;
+    VsPass();
     if (refused || !FpsWork())
         return;
     if (!FnStart(RVA_FPS_FN) || !IsGameCode(g_base + RVA_FPS_BYTE) || !FnStart(RVA_OPTIONS) || !FnStart(RVA_OPT_SET)
@@ -5785,10 +6132,101 @@ static int BuffBarCall(BYTE *ui, bool hide) {
     }
 }
 
+// The resource bar, region by region instead of the bar (WFE's ISRESOURCEBAR hides the bar, vtable
+// +0x64), so the game's frame rate stays (a user's ask, 2026-11-04): /fps writes it in the bar's own
+// font string [bar+0x148] (+4023e0, from the bar's update, vtable +0x34, while [bar+0x144] is set),
+// and hiding the bar took it too. The bar draws only its regions (the list [bar+0xd8], as the
+// console's: the icons and the gold / lumber / food / upkeep texts); its child frames, CResourceCover
+// (+3d55c0), are the tooltips' hover areas, drawn by nothing. Each region we hid is kept, and only
+// those are shown again; the region hide does nothing to one hidden already (its [+0x7c] bit 1).
+static const DWORD BAR_FPS_TEXT = 0x148;
+static BYTE *g_rbHid[32];
+static int g_rbHidN;
+static void *g_rbUi;
+static int ResourceBarCall(BYTE *ui, bool hide) {
+    static int checked;             // 1 checked out, 2 refused
+    if (checked == 2)
+        return -1;
+    BYTE *bar = UiFrame(ui, UI_PARTS[3].off);
+    if (!bar)
+        return 0;
+    if (!FnStart(RVA_REGION_HIDE) || !FnStart(RVA_REGION_SHOW)) {
+        checked = 2;
+        Log("hide UI: the resource bar refused (the region hide / show aren't functions)");
+        return -1;
+    }
+    __try {
+        DWORD vt = *(DWORD *)bar;
+        BYTE *frameShow = *(BYTE **)(vt + UI_PARTS[3].show);
+        if (!checked) {
+            char rtti[64];
+            RttiName(vt, g_imageSize, rtti, sizeof(rtti));
+            if (rtti[0] && !strstr(rtti, "CResourceBar")) {
+                Log("hide UI: resource bar %p, RTTI %s: not the resource bar, refusing it", bar, rtti);
+                checked = 2;
+                return -1;
+            }
+            checked = 1;
+        }
+        if (g_rbUi != ui)
+            g_rbUi = ui, g_rbHidN = 0;
+        if (!hide) {
+            for (int i = 0; i < g_rbHidN; i++)
+                ((FrameFn)(g_base + RVA_REGION_SHOW))(g_rbHid[i], 0);
+            g_rbHidN = 0;
+            // a module before this one hid the whole bar (live swap): shown again too
+            if (UiStillHidden(bar, false) && IsGameCode(frameShow))
+                ((FrameFn)frameShow)(bar, 0);
+            return 1;
+        }
+        BYTE *fps = *(BYTE **)(bar + BAR_FPS_TEXT);
+        int n = 0, k = 0, again = 0;
+        char rtti[64];
+        for (BYTE *l = *(BYTE **)(bar + CONSOLE_REGIONS); l && (DWORD)(l - (BYTE *)0x10000) <= 0x7ffeffff && k < 64; l = *(BYTE **)(l + 4), k++) {
+            BYTE *r = *(BYTE **)(l + 8);
+            if (!r || r == fps || (DWORD)(r - (BYTE *)0x10000) > 0x7ffeffff)
+                continue;
+            DWORD rv = *(DWORD *)r;
+            if (rv < (DWORD)g_base || rv - (DWORD)g_base >= g_imageSize)
+                continue;
+            RttiName(rv, g_imageSize, rtti, sizeof(rtti));
+            if (!strstr(rtti, "CSimpleTexture") && !strstr(rtti, "CSimpleFontString"))
+                continue;
+            n++;
+            if (!(*(DWORD *)(r + 0x7c) & 1))
+                continue;                   // hidden already (by us, or by the game)
+            bool ours = false;
+            for (int i = 0; i < g_rbHidN && !ours; i++)
+                ours = g_rbHid[i] == r;
+            if (ours)
+                again++;
+            else if (g_rbHidN < 32)
+                g_rbHid[g_rbHidN++] = r;
+            else
+                continue;                   // (more than we can show again: left)
+            ((FrameFn)(g_base + RVA_REGION_HIDE))(r, 0);
+        }
+        static void *logged;
+        static int agains;
+        if (logged != ui) {
+            logged = ui;
+            Log("hide UI: resource bar %p, vtable +%06lX: %d of its %d regions hidden, the frame rate text %p left", bar, vt - (DWORD)g_base, g_rbHidN, k, fps);
+        } else if (again && agains++ < 3)
+            Log("hide UI: the resource bar's regions hidden again (%d: the game showed them)", again);
+        return n ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        checked = 2;
+        Log("hide UI: the resource bar's regions faulted: refusing it");
+        return -1;
+    }
+}
+
 // the console's background goes with the world frame over the whole screen
 static int UiHideCall(BYTE *ui, int i, bool hide) {
     if (i == 6)
         return BuffBarCall(ui, hide);
+    if (i == 3)
+        return ResourceBarCall(ui, hide);
     if (i != 5)
         return UiPartCall(ui, i, hide);
     int r = ConsoleCall(ui, hide);
@@ -5825,6 +6263,75 @@ static void UiHidePass() {
             }
     }
     g_shared->uiState = (g_shared->uiState & 0x80000000) | g_uiHidden;
+}
+
+// -- the chat and the trigger messages hidden (layout 52) --------------------------------
+// The game UI's message frames (its init +0x39c655, read by hand, pinned in test_gamedll): [ui+0x3e4]
+// "WorldFrameMessage" (the game's own: not enough mana...), [ui+0x3f0] "WorldFrameTopMessage", [ui+0x3e8]
+// "WorldFrameUnitMessage" (the maps' text messages: the one Clear messages empties), [ui+0x3ec]
+// "WorldFrameChatMessage" (the chat: Clear chat's). Each a CSimpleMessageFrame (vtable +0xa7d2a8), a simple
+// frame: hidden with its vt+0x64 (+0x13b940, which does nothing to a hidden one: [+0x94] 0), shown with vt+0x68
+// (+0x13c390), as Hide the UI does the upper menu bar. Hidden, the lines still come in (and their time runs):
+// shown again, the ones still up are there. Done again every 1.5 s, in case the game shows them.
+static const DWORD RVA_MSG_FRAME_VT = 0xa7d2a8, RVA_SIMPLE_HIDE = 0x13b940, RVA_SIMPLE_SHOW = 0x13c390;
+static const struct { const char *name; DWORD off; } MSG_HIDE[2] = { { "chat", UI_CHAT }, { "trigger messages", UI_MESSAGES } };
+static DWORD g_mhHidden;            // bits hidden by us in this game
+static void *g_mhUi;
+static bool g_mhBad;
+// one frame: 1 done, 0 not there, -1 refused (for good)
+static int MsgHideCall(BYTE *ui, int i, bool hide) {
+    BYTE *f = UiFrame(ui, MSG_HIDE[i].off);
+    if (!f)
+        return 0;
+    __try {
+        DWORD vt = *(DWORD *)f;
+        if (vt != (DWORD)(g_base + RVA_MSG_FRAME_VT) || *(DWORD *)(vt + 0x64) != (DWORD)(g_base + RVA_SIMPLE_HIDE)
+            || *(DWORD *)(vt + 0x68) != (DWORD)(g_base + RVA_SIMPLE_SHOW)) {
+            Log("hide %s: the frame %p has vtable +%06lX (hide +%06lX), not a CSimpleMessageFrame's +%06lX: refusing", MSG_HIDE[i].name, f,
+                vt - (DWORD)g_base, *(DWORD *)(vt + 0x64) - (DWORD)g_base, RVA_MSG_FRAME_VT);
+            return -1;
+        }
+        if (hide && UiStillHidden(f, false))
+            return 1;
+        ((FrameFn)(g_base + (hide ? RVA_SIMPLE_HIDE : RVA_SIMPLE_SHOW)))(f, 0);
+        static int said[2][2];
+        if (!said[i][hide])
+            said[i][hide] = 1, Log("hide %s: %s (frame %p)", MSG_HIDE[i].name, hide ? "hidden" : "shown again", f);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("hide %s: the game's call faulted: refusing", MSG_HIDE[i].name);
+        return -1;
+    }
+}
+static void MsgHidePass() {
+    static DWORD at;
+    DWORD want = g_mhBad ? 0 : g_shared->mhOn & 3, now = GetTickCount();
+    void *ui = GameUi();
+    if (!ui) {
+        g_mhHidden = 0, g_mhUi = nullptr;               // between games: the next one starts fresh
+        g_shared->mhState &= 0x80000000;
+        return;
+    }
+    if (ui != g_mhUi)
+        g_mhUi = ui, g_mhHidden = 0, at = 0;
+    for (int i = 0; i < 2; i++)                         // turned off: shown again, once
+        if ((g_mhHidden & (1u << i)) && !(want & (1u << i))) {
+            if (MsgHideCall((BYTE *)ui, i, false) < 0)
+                g_mhBad = true, g_shared->mhState |= 0x80000000;
+            g_mhHidden &= ~(1u << i);
+        }
+    if (want && ((want & ~g_mhHidden) || now - at >= 1500)) {
+        at = now;
+        for (int i = 0; i < 2; i++)
+            if (want & (1u << i)) {
+                int r = MsgHideCall((BYTE *)ui, i, true);
+                if (r == 1)
+                    g_mhHidden |= 1u << i;
+                else if (r < 0)
+                    g_mhBad = true, g_shared->mhState |= 0x80000000;
+            }
+    }
+    g_shared->mhState = (g_shared->mhState & 0x80000000) | g_mhHidden;
 }
 
 
@@ -6061,11 +6568,25 @@ static void UlPortrait(BYTE *ui, BYTE *) {
         if (BYTE *pa = P(ui, 0x424))
             UlWidth(pf, 0.060f), UlPoint(pf, 6, pa + FRAME_LAYOUT, 6, 0.260f, 0.031f);
 }
+static bool g_icDone;                // the cover is off the screen now
 static void UlCover(BYTE *ui, BYTE *) {
-    // ISINVENTORYCOVER 0x1008bc80
+    // ISINVENTORYCOVER 0x1008bc80; with it off (icOn: WFE's cl = 0, 0x1008bf29) its bottom right
+    // corner goes to x 2.0 ([0x100fa8b8]), off the screen to the right, Widescreen UI or not
     BYTE *info0 = P(ui, 0x3c4);
-    if (BYTE *cover = P(info0, 0x14c))
+    BYTE *cover = P(info0, 0x14c);
+    g_icDone = false;
+    if (!cover)
+        return;
+    if (!g_shared->icOn) {
         UlWidth(cover, 0.095f), UlClear(cover), UlAbs(cover, 8, 0.550f, 0);
+        return;
+    }
+    UlClear(cover), UlAbs(cover, 8, 2.0f, 0);
+    LaySave *sv = UlSave(cover);
+    g_icDone = sv && HasPoint(sv->lay, 8, nullptr, 0, 2.0f, 0);
+    static bool logged;
+    if (g_icDone && !logged)
+        logged = true, Log("inventory cover: moved off the screen (frame %p)", cover);
 }
 static void UlItems(BYTE *ui, BYTE *root) {
     BYTE *info0 = P(ui, 0x3c4);
@@ -6734,17 +7255,45 @@ static void UlApply(BYTE *ui, int upTo, bool logNewest) {
     }
 }
 
+// the inventory cover off without the Widescreen UI: only its group, every second
+static const int UL_COVER = 5;          // UL_GROUPS' "inventory cover"
+static void CoverOnlyPass(BYTE *ui) {
+    static DWORD at;
+    DWORD now = GetTickCount();
+    if (at && now - at < 1000 && g_icDone)
+        return;
+    at = now;
+    if (g_ulGroupBad >> UL_COVER & 1)
+        return;
+    __try {
+        UlCover(ui, ui + FRAME_LAYOUT);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_ulGroupBad |= 1u << UL_COVER, g_icDone = false;
+        Log("UI layout: the inventory cover faulted: left out");
+    }
+}
+
 // on the game thread
+static bool g_ulFull;                   // the last pass laid the whole UI out (not only the cover)
 static void UiLayoutPass() {
     bool on = g_shared->ulOn != 0 && !g_ulBad;
     BYTE *ui = (BYTE *)GameUi();
     if (ui != g_ulUi) {
         g_ulN = 0, g_ulUi = ui, g_ulAt = 0, g_shared->ulCount = 0, g_ulStage = 0;    // a new game: its own frames
-        g_ptOn = false, g_ulModelN = 0;                                                 // (the old models went with the old game)
+        g_ptOn = false, g_ulModelN = 0, g_icDone = false;                               // (the old models went with the old game)
     }
     RECT r = {};
     bool wide = g_gameWnd && GetClientRect(g_gameWnd, &r) && r.bottom > 0 && r.right * 2 >= r.bottom * 3;
+    bool coverOnly = g_shared->icOn && !g_ulBad && ui && !(on && wide);
+    g_shared->icState = !g_shared->icOn ? 0 : g_ulBad || (g_ulGroupBad >> UL_COVER & 1) ? 3 : g_icDone ? 1 : 2;
+    if (coverOnly && !g_ulFull) {       // the cover's own save stays (put back when it's turned off)
+        CoverOnlyPass(ui);
+        g_shared->ulState = !g_shared->ulOn ? 0 : 2;
+        return;
+    }
     if (!on || !ui || !wide) {
+        g_ulFull = false;
+        g_icDone = false;
         PortraitTextOff();
         if (g_ulModelN && ui) {
             __try {
@@ -6769,6 +7318,7 @@ static void UiLayoutPass() {
         g_shared->ulState = g_ulBad ? 3 : !g_shared->ulOn ? 0 : 2;
         return;
     }
+    g_ulFull = true;
     DWORD now = GetTickCount();
     bool rampUp = g_ulStage < UL_GROUP_COUNT;   // at first one more handler a pass (4 a second)
     if (!rampUp && g_ulAt && now - g_ulAt < 2000)
@@ -6908,6 +7458,80 @@ static void FastMenuPass() {
         g_shared->fmState = g_fmHooked ? 1 : 0;
 }
 
+// -- the slim cursor (layout 46) ------------------------------------------------------
+// WFE's Slim Cursor ([INTERFACE] ISSLIMCURSOR; read by hand: its option handler 0x10095570
+// calls 0x100879e0 with dl = on): the 4:3 UI is drawn stretched on a wide window, and the
+// cursor with it. WFE narrows the cursor's model as it narrows the buttons' (0x10036d80,
+// 0x10035390: the matrix rebuilt with x scaled), x 0.75 on 16:9 ([0x100fade0] by aspect
+// index; 1 when off), in two places: the menus' cursor [[glue]+0x16c] ([0x1013a648] = the
+// glue's getter +0x3112a0 on 1.28f, 0x1002284f) and the game's [[ui]+0x16c] (+0x3a0b70).
+// Both are the CCursorFrame (vtable +0xa7d42c) the game's +0x14c420 makes at its root's
+// +0x16c. Here the scale is 4:3 over the window's shape (0.75 on 16:9, 0.5 at least), only
+// to an unrotated model (as the buttons'), each saved first and put back while its frame
+// still holds it; done again whenever the game puts it back.
+static const DWORD RVA_CURSOR_FRAME_VT = 0xa7d42c, ROOT_CURSOR = 0x16c;
+struct CursorSave { BYTE *sprite; float orig[9]; };
+static CursorSave g_csr[2];             // 0 the game's cursor, 1 the menus'
+static bool g_csrBad;
+static float CursorSlim() {
+    RECT r = {};
+    if (!g_gameWnd || !GetClientRect(g_gameWnd, &r) || r.bottom <= 0 || r.right * 3 <= r.bottom * 4)
+        return 1;
+    float k = 4.0f * r.bottom / (3.0f * r.right);
+    return k < 0.5f ? 0.5f : k;
+}
+// one cursor: true when it's narrowed
+static bool CursorOne(int i, BYTE *root, float sx) {
+    CursorSave &c = g_csr[i];
+    BYTE *f = P(root, ROOT_CURSOR), *s = nullptr;
+    if (f && *(DWORD *)f != (DWORD)(g_base + RVA_CURSOR_FRAME_VT))
+        f = nullptr;
+    float *m = f ? ModelMatrix(f, &s) : nullptr;
+    if (c.sprite && (s != c.sprite || sx >= 1)) {
+        if (m && s == c.sprite) {           // turned off: put back (another model now: it went with its frame)
+            memcpy(m, c.orig, sizeof(c.orig));
+            Log("slim cursor: the %s cursor put back", i ? "menus'" : "game's");
+        }
+        c.sprite = nullptr;
+    }
+    if (!m || sx >= 1)
+        return false;
+    if (!c.sprite) {
+        static const int OFF[] = { 1, 2, 3, 5, 6, 7 };
+        for (int k : OFF)
+            if (fabsf(m[k]) > 1e-4f) {
+                static bool turned;
+                if (!turned)
+                    turned = true, Log("slim cursor: the %s cursor's model %p is turned (m[%d] %.3f): left alone", i ? "menus'" : "game's", s, k, m[k]);
+                return false;
+            }
+        if (m[0] <= 0 || m[4] <= 0 || m[8] <= 0)
+            return false;
+        c.sprite = s;
+        memcpy(c.orig, m, sizeof(c.orig));
+        Log("slim cursor: the %s cursor (model %p, %s) x %.3f -> %.3f", i ? "menus'" : "game's", s, (BYTE *)m - s == 0x64 ? "mini" : "uber", m[0], c.orig[0] * sx);
+    }
+    float want = c.orig[0] * sx;
+    if (m[0] != want)
+        m[0] = want, m[4] = c.orig[4], m[8] = c.orig[8];
+    return true;
+}
+// on the game thread
+static void CursorPass() {
+    if (g_csrBad)
+        return;
+    float sx = g_shared->csrOn ? CursorSlim() : 1;
+    __try {
+        BYTE *glue = *(BYTE **)(g_base + DATA_GLUE);    // the glue's getter makes one when there's none: not called
+        bool a = CursorOne(0, (BYTE *)GameUi(), sx), b = CursorOne(1, V(glue), sx);
+        g_shared->csrState = !g_shared->csrOn ? 0 : a || b ? 1 : 2;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_csrBad = true, g_shared->csrState = 3;
+        g_csr[0].sprite = g_csr[1].sprite = nullptr;
+        Log("slim cursor: the cursor's model faulted: left to the game");
+    }
+}
+
 // on the game thread
 static void LoginPass();
 // How long a screen's controls must have been shown and enabled before the next step (1 s up to
@@ -6915,7 +7539,9 @@ static void LoginPass();
 // the passes run while a step waits (the display passes' 4 a second otherwise)
 static const DWORD MENU_SETTLE = 300, MENU_PASS_MS = 50;
 static DWORD g_blWatchUntil;        // Battle.net login: watching the menus after Logon until then (0 = not)
-static int g_blStep;                // Battle.net login: 0 waiting for the main menu, 1 Battle.net clicked, 2 at the login screen, 9 done for this game start
+static int g_blStep;                // Battle.net login: 0 waiting for the main menu, 1 Battle.net clicked, 2 at the login screen, 9 done for this game start;
+                                    //   then 10 the chat panel's Custom Game, 11 the custom games, 12 the name typed: Alt+J, 13 watching the join, 14 waiting to try again
+static DWORD g_blFirstJoin;         // the first Join's tick (the tries go on for blRetryFor from it)
 // -- the boss timers' feed (layout 36) ------------------------------------------------------
 // Every spell's effect goes through the unit's SPELL_EFFECT event (+6b0fc0, thiscall(unit, ability),
 // ret 4: the unit and the player event 0x80323 / 0x80312 checked for listeners, then fired), called from
@@ -6947,7 +7573,7 @@ static void BossCastSeen(BYTE *unit, BYTE *ability) {
     c.at = GetTickCount(), c.unit = (DWORD)unit, c.unitType = *(DWORD *)(unit + 0x30), c.ability = id;
     c.hp = hp == hp ? hp : 0, c.hpMax = mx, c.owner = (BYTE)owner;
     InterlockedExchange(&g_shared->bcSeq, n + 1);
-    DamageType(c.unitType), DamageType(id);         // named on the game thread, as the meter's
+    DamageType(c.unitType), DamageType(id);         // named on the game thread, as the feed's
     static int logs;
     if (logs < 5) {
         char rtti[48] = "";
@@ -7010,10 +7636,26 @@ static void BossCastPass() {
 }
 
 static void KeyCastSnapshot();
+static void SelectionWatch();
+// Out of a game (no game UI): every feature's "the game UI my frames belong to" is forgotten, so the
+// next game counts as new even when the game puts its UI at the very same address (a user's report,
+// 2026-12-01: the third game's UI was the second's 2A2D0088 again; the portrait text kept the second
+// game's frames, freed with it: its lines moved left, then 'portrait: writing a line faulted'; Hide the
+// UI took the world frame's anchors as its own). The features that compared addresses only when a game
+// UI was there: the portrait text, the resource bar's hidden regions, the world frame, the raised buff bar.
+static void ForgetGameUi() {
+    g_ptUi = nullptr, g_pt[0] = g_pt[1] = nullptr, g_ptHeight = 0, g_ptText[0][0] = g_ptText[1][0] = 0;
+    g_rbUi = nullptr, g_rbHidN = 0;
+    g_worldUi = nullptr;
+    g_bbUpUi = nullptr, g_bbUpApplied = false;
+}
 static void DisplayPass() {
     if (!g_getUi)
         return;
+    if (!GameUi())
+        ForgetGameUi();
     KeyCastSnapshot();
+    SelectionWatch();
     FastMenuPass();
     WidescreenPass();
     FpsPass();
@@ -7025,7 +7667,9 @@ static void DisplayPass() {
     DamageTypesPass();
     MapTextPass();
     UiHidePass();
+    MsgHidePass();
     UiLayoutPass();
+    CursorPass();
     BuffBarSizePass();
     BuffBarRaisePass();
     LoginPass();
@@ -7035,12 +7679,12 @@ static void DisplayPass() {
 static void QueueDisplay() {
     static DWORD at;
     DWORD now = GetTickCount();
-    bool menuStep = g_shared->blOn && g_blStep != 9 || g_blStep >= 10 && g_blStep <= 12;
-    if (!g_getUi || now - at < (menuStep ? MENU_PASS_MS : 250) || (!g_shared->wsOn && !g_wsApplied && !FpsWork() && LatencyWanted() == g_latSet && !g_shared->uiHide && !g_uiHidden && !g_shared->ulOn && !g_ulN && !g_ulModelN && !g_ptOn && !g_shared->fmOn && !g_fmHooked && CountdownWanted() == g_csSet && !g_shared->alOn && !g_alHooked && !g_shared->dmOn && !g_mtHooked && !g_dmPendN && !g_shared->bcOn && !g_bcHooked && !PvWants() && BuffBarScale() == 1 && !g_bbApplied && !g_shared->bbUp && !g_bbUpApplied && !(g_shared->blOn && g_blStep != 9) && !g_blWatchUntil && g_blStep != 10 && g_blStep != 11 && g_blStep != 12))
+    bool menuStep = g_shared->blOn && g_blStep != 9 || g_blStep >= 10 && g_blStep <= 14;
+    if (!g_getUi || now - at < (menuStep ? MENU_PASS_MS : 250) || (!g_shared->wsOn && !g_wsApplied && !FpsWork() && LatencyWanted() == g_latSet && !g_shared->uiHide && !g_uiHidden && !g_shared->mhOn && !g_mhHidden && !g_shared->ulOn && !g_ulN && !g_ulModelN && !g_shared->icOn && !g_shared->csrOn && !g_csr[0].sprite && !g_csr[1].sprite && !g_ptOn && !g_shared->fmOn && !g_fmHooked && CountdownWanted() == g_csSet && !g_shared->alOn && !g_alHooked && !g_shared->dmOn && !g_mtHooked && !g_dmPendN && !g_shared->bcOn && !g_bcHooked && !PvWants() && BuffBarScale() == 1 && !g_bbApplied && !g_shared->bbUp && !g_bbUpApplied && !(g_shared->blOn && g_blStep != 9) && !g_blWatchUntil && !(g_blStep >= 10 && g_blStep <= 14)))
         return;
     at = now;
-    if (Subclass() && !InterlockedExchange(&g_dispQueued, 1))
-        PostMessageA(g_gameWnd, g_dispMsg, 0, 0);
+    if (Subclass())
+        PostOnce(&g_dispQueued, g_dispMsg, "display");
 }
 
 // The multiboard, as WFE's Toggle Multiboard State (its readme: minimise /
@@ -7208,17 +7852,152 @@ static void PressAltJ() {
 }
 static void (*g_pressAltJ)() = PressAltJ;   // the tests' own (they never send keys)
 static bool (*g_gameInFront)() = GameInFront;
+
+// -- straight into the lobby (layout 51) ----------------------------------------------
+// Read by hand in Game.dll (pinned in test_gamedll): the menus are screens the glue (CGlueMgr, vtable
+// +0xa9a268, at +0xd31824: its getter +0x3112a0) shows one at a time through +0x337240 (fastcall(id,
+// force)), the one up in [glue+0x180]: an index into the screen table +0xcb3128 (12 bytes each: name,
+// maker, id), 11 "GameChatroom" (the lobby), 15 "BattleNetMainFrame", 16 "BattleNetChatroom"; 0x11 while
+// one is being swapped for the next. The game's messages are one dialog, CDialogWar3 (vtable +0xa94f88,
+// kept at +0xd316fc by +0x2eedc0, the message box: fastcall(kind, text, ...)): its kind [+0x170] (0 a
+// message, 1 and 3 an error: the OK button alone; 2 a question: Yes / No, +0x2ec9a0), its text frame
+// "DialogText" [+0x18c] (a CTextFrame, +0xa7b3d0: the text [+0x1e8], +0x12c500), "DialogButtonOK" [+0x194]
+// (its init +0x2e0099..+0x2e00fa). A join that fails (no such game, full, started) shows the message;
+// one that works swaps the screen for the lobby. So after Join: the lobby = done; the message (not a
+// question) = OK clicked, then after blRetry ms the name typed and Join again, for blRetryFor ms.
+static const DWORD RVA_GLUE_VT = 0xa9a268, GLUE_SCREEN = 0x180, SCREEN_LOBBY = 11, SCREEN_SWAPPING = 0x11;
+static const DWORD DATA_DIALOG = 0xd316fc, RVA_DIALOG_VT = 0xa94f88, DIALOG_KIND = 0x170, DIALOG_TEXT = 0x18c, DIALOG_OK = 0x194,
+    DIALOG_QUESTION = 2, RVA_TEXT_FRAME_VT = 0xa7b3d0, TEXT_FRAME_TEXT = 0x1e8;
+static const DWORD JOIN_WATCH_MS = 20000;
+// the screen up now, 0xFFFFFFFF none / not known (the glue isn't the one 1.28f makes: said once)
+static DWORD GlueScreen() {
+    BYTE *g = *(BYTE **)(g_base + DATA_GLUE);
+    if (!g || !PageIs(g, READ))
+        return 0xFFFFFFFF;
+    if (*(DWORD *)g != (DWORD)(g_base + RVA_GLUE_VT)) {
+        static bool said;
+        if (!said)
+            said = true, Log("into the lobby: the glue %p has vtable +%06lX, not CGlueMgr's +%06lX: the lobby isn't watched", g, *(DWORD *)g - (DWORD)g_base, RVA_GLUE_VT);
+        return 0xFFFFFFFF;
+    }
+    return *(DWORD *)(g + GLUE_SCREEN);
+}
+// the game's message dialog when it's up, else null
+static BYTE *ShownDialog() {
+    BYTE *d = *(BYTE **)(g_base + DATA_DIALOG);
+    return d && PageIs(d, READ) && *(DWORD *)d == (DWORD)(g_base + RVA_DIALOG_VT) && GlueShown(d) ? d : nullptr;
+}
+static void DialogText(BYTE *d, char *out, size_t n) {
+    out[0] = 0;
+    BYTE *t = *(BYTE **)(d + DIALOG_TEXT);
+    const char *s = t && PageIs(t, READ) && *(DWORD *)t == (DWORD)(g_base + RVA_TEXT_FRAME_VT) ? *(const char **)(t + TEXT_FRAME_TEXT) : nullptr;
+    if (s && PageIs(s, READ))
+        PlainText(s, out, n);
+}
+// ms since the game's process started (the steps' times)
+static DWORD SinceStart() {
+    FILETIME c, e, k, u, now;
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u))
+        return 0;
+    GetSystemTimeAsFileTime(&now);
+    ULONGLONG a = ((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime, b = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
+    return b > a ? (DWORD)((b - a) / 10000) : 0;
+}
+static DWORD (*g_sinceStart)() = SinceStart;     // the tests' own
+static void Step(int i, bool again = false) {
+    if (!g_shared->blT[i] || again) {
+        DWORD t = g_sinceStart();
+        g_shared->blT[i] = t ? t : 1;
+    }
+}
+// the whole way in one line, at the lobby (or where it stopped)
+static void TimelineLog(const char *end) {
+    static const char *NAMES[8] = { "main menu", "Battle.net clicked", "login screen", "Logon", "Custom Game", "first Join", "last Join", "lobby" };
+    char line[400];
+    int n = sprintf_s(line, "into the lobby: %s; from the game's start:", end);
+    for (int i = 0; i < 8 && n > 0 && n < (int)sizeof(line) - 40; i++)
+        if (g_shared->blT[i])
+            n += sprintf_s(line + n, sizeof(line) - n, " %s %.1f s,", NAMES[i], g_shared->blT[i] / 1000.0);
+    if (n > 0 && line[n - 1] == ',')
+        line[n - 1] = 0;
+    Log("%s (%lu %s)", line, g_shared->blTries, g_shared->blTries == 1 ? "try" : "tries");
+}
+// the screen and the window's kind (the menus' screen: Shared blScreen / blWindowed)
+static void PublishMenus() {
+    Shared *s = g_shared;
+    __try {
+        s->blScreen = GameUi() ? 0xFFFFFFFF : GlueScreen();
+        BYTE *r = Renderer();
+        s->blWindowed = !r ? 2 : *(DWORD *)(r + R_WINDOW_MODE) == 2 || *(DWORD *)(r + R_WINDOW_MODE) == 3 ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s->blScreen = 0xFFFFFFFF, s->blWindowed = 2;
+    }
+}
+
+// after Join: the lobby, the game's message (tried again), or nothing (left to you)
+static void JoinWatch(DWORD now) {
+    Shared *s = g_shared;
+    DWORD scr = GlueScreen();
+    if (scr == SCREEN_LOBBY) {
+        Step(7);
+        g_blStep = 9, s->blState = 10;
+        TimelineLog("in the lobby");
+        return;
+    }
+    BYTE *d = ShownDialog();
+    if (d && *(DWORD *)(d + DIALOG_KIND) != DIALOG_QUESTION) {
+        char why[sizeof(s->blWhy)];
+        DialogText(d, why, sizeof(why));
+        BYTE *ok = GlueCheck(*(BYTE **)(d + DIALOG_OK), false, "the message's OK");
+        bool again = s->blRetry && now - g_blFirstJoin < s->blRetryFor;
+        strcpy_s(s->blWhy, why);
+        if (ok && GlueEnabled(ok) && again) {
+            ((ClickFn)(g_base + RVA_CONTROL_CLICK))(ok, 0, 1);
+            g_blStep = 14, g_blAt = now, s->blState = 9;
+            if (s->blTries <= 3 || !(s->blTries % 20))
+                Log("into the lobby: try %lu for '%s': the game says '%s': OK clicked, again in %.1f s", s->blTries, s->blGame, why, s->blRetry / 1000.0);
+            return;
+        }
+        g_blStep = 9, s->blState = 8;
+        Log("into the lobby: try %lu for '%s': the game says '%s': %s", s->blTries, s->blGame, why,
+            !again ? s->blRetry ? "no more tries (the time for them is up): left to you" : "no second try (off): left to you" : "its OK isn't a button that can be clicked: left to you");
+        TimelineLog("stopped");
+        return;
+    }
+    if (now - g_blAt > JOIN_WATCH_MS) {
+        g_blStep = 9, s->blState = 8;
+        Log("into the lobby: %lu s after Join neither the lobby nor a message (screen %lu, the dialog %s): left to you",
+            JOIN_WATCH_MS / 1000, scr, d ? "a question" : "not up");
+        TimelineLog("stopped");
+    }
+}
 static void AfterLoginPass() {
     Shared *s = g_shared;
     DWORD now = GetTickCount();
     static DWORD readySince;
     auto settled = [&](bool ready) { readySince = ready ? readySince ? readySince : now : 0; return ready && now - readySince >= MENU_SETTLE; };
     __try {
+        if (g_blStep == 13)
+            return JoinWatch(now);
+        if (g_blStep == 14) {                   // the game wasn't there: again after blRetry ms (Shift held: stop)
+            if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {
+                g_blStep = 9, s->blState = 8;
+                Log("into the lobby: Shift held: no more tries for '%s'", s->blGame);
+                return;
+            }
+            if (now - g_blAt >= s->blRetry)
+                g_blStep = 11, g_blAt = now, readySince = 0;
+            return;
+        }
         if (g_blStep == 12) {                   // the name typed: Alt+J once the game is in front
             if (g_gameInFront()) {
                 g_pressAltJ();
-                g_blStep = 9, s->blState = 7;
-                Log("battle.net login: Alt+J pressed (the game's Join shortcut) for '%s'; if there's no such game, the game says so and the list stays", s->blGame);
+                if (!s->blTries++)
+                    g_blFirstJoin = now, Step(5);
+                Step(6, true);
+                g_blStep = 13, g_blAt = now, s->blState = 7;
+                if (s->blTries <= 3)
+                    Log("battle.net login: Alt+J pressed (the game's Join shortcut) for '%s' (try %lu): watching for the lobby or the game's message", s->blGame, s->blTries);
             } else if (now - g_blAt > 10000) {
                 g_blStep = 9, s->blState = 8;
                 Log("battle.net login: the game wasn't in front for 10 s: '%s' is typed in, press Join yourself", s->blGame);
@@ -7230,6 +8009,7 @@ static void AfterLoginPass() {
             BYTE *custom = chat ? GlueCheck(*(BYTE **)(chat + CHAT_CUSTOM_BUTTON), false, "the chat panel's Custom Game") : nullptr;
             if (settled(custom && GlueEnabled(custom))) {
                 ((ClickFn)(g_base + RVA_CONTROL_CLICK))(custom, 0, 1);
+                Step(4);
                 g_blStep = 11, g_blAt = now, readySince = 0;
                 Log("battle.net login: logged in: Custom Game clicked (chat panel %p, button %p)", chat, custom);
             } else if (now - g_blAt > 30000) {
@@ -7270,8 +8050,9 @@ static void AfterLoginPass() {
         }
         Game(RVA_EDIT_SET_TEXT, box, { (DWORD)s->blGame, 1 });
         const char *held = *(const char **)(box + EDIT_TEXT);
-        Log("battle.net login: joining '%s' (the name box holds '%s'; Join %p, the panel's +0x214 = Load %p): pressing Alt+J",
-            s->blGame, held ? held : "", button, *(BYTE **)(join + JOIN_LOAD_BUTTON));
+        if (s->blTries < 3)
+            Log("battle.net login: joining '%s' (the name box holds '%s'; Join %p, the panel's +0x214 = Load %p): pressing Alt+J",
+                s->blGame, held ? held : "", button, *(BYTE **)(join + JOIN_LOAD_BUTTON));
         g_blStep = 12, g_blAt = now;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_blStep = 9, s->blState = 5;
@@ -7282,7 +8063,8 @@ static void LoginPass() {
     static bool bad;
     Shared *s = g_shared;
     LoginWatch();
-    if (!bad && (g_blStep == 10 || g_blStep == 11 || g_blStep == 12))
+    PublishMenus();
+    if (!bad && g_blStep >= 10 && g_blStep <= 14)
         return AfterLoginPass();
     if (bad || g_blStep == 9)
         return;
@@ -7335,16 +8117,18 @@ static void LoginPass() {
                                     GlueEnabled(logon) ? "enabled" : "disabled", GlueEnabled(acc) ? "enabled" : "disabled", GlueEnabled(pw) ? "enabled" : "disabled");
         if (g_blStep == 0) {
             if (atLogin) {
-                g_blStep = 2, g_blAt = now, s->blState = 2;
+                g_blStep = 2, g_blAt = now, s->blState = 2, Step(2);
                 Log("battle.net login: at the login screen (account box %p, password %p, Logon %p): asking for the account", acc, pw, logon);
             } else if (GlueShown(bn)) {
                 if (!g_blAt) {
                     g_blAt = now;                       // the menu's own animation first
+                    Step(0);
                     Log("battle.net login: the main menu is up (Battle.net button %p, vtable +%06lX)", bn, *(DWORD *)bn - (DWORD)g_base);
                 } else if (now - g_blAt > MENU_SETTLE) {
                     if (GetAsyncKeyState(VK_SHIFT) & 0x8000)
                         return LoginEnd(4, "Shift held at the main menu: skipped this time");
                     ((ClickFn)(g_base + RVA_CONTROL_CLICK))(bn, 0, 1);
+                    Step(1);
                     g_blStep = 1, g_blAt = now, s->blState = 1;
                     Log("battle.net login: Battle.net clicked");
                 }
@@ -7353,7 +8137,7 @@ static void LoginPass() {
         }
         if (g_blStep == 1) {
             if (atLogin) {
-                g_blStep = 2, g_blAt = now, s->blState = 2;
+                g_blStep = 2, g_blAt = now, s->blState = 2, Step(2);
                 Log("battle.net login: at the login screen (account box %p, password %p, Logon %p): asking for the account", acc, pw, logon);
             } else if (now - g_blAt > 30000)
                 LoginEnd(4, shownLogin ? "the login screen never got ready in 30 s (Logon disabled): left to you" : "no login screen within 30 s (not connected?): left to you");
@@ -7382,6 +8166,7 @@ static void LoginPass() {
             Log("battle.net login: the boxes don't hold what was typed: account '%s' (the companion's '%s'), a password of %u characters (%s the companion's %u)",
                 at ? at : "(none)", s->blAccount, (unsigned)held, same ? "the same as" : "NOT the same as", (unsigned)given);
         ((ClickFn)(g_base + RVA_CONTROL_CLICK))(logon, 0, 1);
+        Step(3);
         g_blStep = s->blAfter ? 10 : 9, s->blState = 3, g_blWatchUntil = GetTickCount() + 15000, g_blAt = GetTickCount();
         Log("battle.net login: account '%s' typed in, Logon clicked", s->blAccount);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -7534,10 +8319,14 @@ static void Key(INPUT *in, int &n, WORD vk, bool up) {
     in[n].ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
     n++;
 }
+// our clicks' mark (dwExtraInfo): the game window's procedure sees our click's button-up go by, so KeyCast knows
+// when the game has it (ClickOut)
+static const ULONG_PTR KC_CLICK_TAG = 0x54574351;  // 'TWCQ'
 static void Mouse(INPUT *in, int &n, DWORD flags) {
     ZeroMemory(&in[n], sizeof(INPUT));
     in[n].type = INPUT_MOUSE;
     in[n].mi.dwFlags = flags;
+    in[n].mi.dwExtraInfo = KC_CLICK_TAG;
     n++;
 }
 // A left click at the cursor. Modifiers still held from your hotkey are let go
@@ -7546,9 +8335,13 @@ static void Mouse(INPUT *in, int &n, DWORD flags) {
 // pressed around the click (flags 2: it was down for the key, sent with it, and
 // is up by now). Letting go of Alt or Win alone would open a menu, so a dummy
 // key (vkE8) goes first.
-static void Click(DWORD flags) {
+// The right button down (a right-click attack spammed with the keys) is let go first, as WFE's fire does
+// (0x10066640: GetKeyState(VK_RBUTTON) -> RIGHTUP, then LEFTUP, then the click): with it still down the game
+// took no click, the reticle stayed up and the next press waited for it (two users' reports, 2026-11-02:
+// "breaks every time" spamming right-click with RQRQ / AWEA). On the game thread its own key state, as
+// WFE's (what the game has read so far); elsewhere the mouse as it is. Flags 4: KeyCast let it go already.
+static int ClickInputs(INPUT *in, DWORD flags) {
     static const WORD MODS[] = { VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_LSHIFT, VK_RSHIFT };
-    INPUT in[32];
     int n = 0;
     WORD lifted[8];
     int nl = 0;
@@ -7565,6 +8358,13 @@ static void Click(DWORD flags) {
             lifted[nl++] = vk;
         }
     }
+    bool own = g_gameWnd && GetWindowThreadProcessId(g_gameWnd, nullptr) == GetCurrentThreadId();
+    if (!(flags & 4) && (own ? GetKeyState(VK_RBUTTON) : GetAsyncKeyState(VK_RBUTTON)) & 0x8000) {
+        Mouse(in, n, MOUSEEVENTF_RIGHTUP);
+        static int logs;
+        if (logs++ < 5)
+            Log("quickcast: the right button was down at the click: let go first (as WFE)%s", own ? "" : " (not the game thread)");
+    }
     if (GetAsyncKeyState(VK_LBUTTON) & 0x8000)
         Mouse(in, n, MOUSEEVENTF_LEFTUP);
     if (flags & 2)
@@ -7575,9 +8375,22 @@ static void Click(DWORD flags) {
         Key(in, n, VK_LSHIFT, true);
     for (int i = 0; i < nl; i++)
         Key(in, n, lifted[i], false);
+    return n;
+}
+static void Click(DWORD flags) {
+    INPUT in[32];
+    int n = ClickInputs(in, flags);
     SendInput(n, in, sizeof(INPUT));
 }
 static void (*g_click)(DWORD) = Click;     // the tests' own (they never send clicks)
+// the right button let go before KeyCast presses a button, as WFE does (0x10067938) before its press
+static void RightUp() {
+    INPUT in[1];
+    int n = 0;
+    Mouse(in, n, MOUSEEVENTF_RIGHTUP);
+    SendInput(n, in, sizeof(INPUT));
+}
+static void (*g_rightUp)() = RightUp;      // the tests' own
 
 // -- answering a quickcast request -------------------------------------------------
 // Each request is answered once, by whoever gets to it first: the target mode's
@@ -7706,6 +8519,12 @@ static void FollowTargetMode() {
 // another quickcast key is held back and done as soon as that target mode ends (the worker posts
 // g_kcMsg), within 500 ms, so a quick Q then W still casts both.
 static const DWORD UI_CHAT_STATE = 0x3fc, UI_UPPER_BAR = 0x3d0, UI_BUSY = 0x258;
+// A map's dialog (DialogDisplay +22FDC0 -> the dialog's show +27BF30 -> CGameUI +3A8AC0(frame, x, y)): the game
+// keeps its frame at [ui+0x3b4] and switches the UI into its dialog mode, [ui+0x244] (SetMode +3A8330, as the
+// target mode's), so the current mode [ui+0x1b4] is that one while it's up; its buttons take their keys then
+// (the user, 2026-11-01: 1 on TWRPG's teleport menu, remapped to an item, never reached it)
+static const DWORD UI_DIALOG_MODE = 0x244, UI_DIALOG = 0x3b4;
+static bool DialogUp(BYTE *ui) { DWORD m = *(DWORD *)(ui + UI_DIALOG_MODE); return m && *(DWORD *)(ui + UI_MODE) == m; }
 // A reticle already up when a quickcast key comes (another ability's waiting for a target, or one whose
 // click missed): the card shows only Cancel then, so the slot's button is empty and the key did nothing
 // (the user, 2026-10-29: "it should still press the ability"). Now the target mode is cancelled as Esc
@@ -7716,11 +8535,21 @@ static const DWORD UI_CHAT_STATE = 0x3fc, UI_UPPER_BAR = 0x3d0, UI_BUSY = 0x258;
 // check came first, so the key went to the game, which ignores it. Now what each card slot held with no
 // reticle up is kept (g_kcHad: each key, and the display pass 4 a second), and a key whose slot had
 // something is the "reticle already up" case even with its button empty now.
-static const DWORD KC_CLICK_OUT = 250, KC_HOLD_MAX = 500, KC_CANCEL_GAP = 150;
+// Our click out: WFE allows the next one ~10 ms later (its fired flag, cleared by its timer 9 at the
+// shortest elapse); ours waited 250 ms, the "cast delays" of a click the game never took (a user's report,
+// 2026-11-02), for a held key clicked twice per reticle and selected the boss (2026-10-29). In between: until
+// the game has the click (its button-up through the window's procedure, our mark: then it's in the game's
+// input, read next frame) and KC_LAND_GAP after it (~3 frames at 60 fps), else the 250 ms as before; still
+// aiming then = the click missed, and the same key clicks again at once, as WFE does
+static const DWORD KC_CLICK_OUT = 250, KC_HOLD_MAX = 500, KC_CANCEL_GAP = 150, KC_LAND_GAP = 50;
 static volatile DWORD g_kcCancelAt;  // when our last Esc went to the game (0 = none pending)
 static volatile DWORD g_kcFiredAt;  // when our last click went out (0 = none out)
+static volatile DWORD g_kcLastClick;    // when our last click went out (kept: SelectionWatch's log)
 static volatile LONG g_kcFiredVk;
+static volatile DWORD g_kcLandedAt; // when that click's button-up reached the game's window (0 = not yet)
+static volatile LONG g_kcAimVk;     // the key whose reticle this is (ours, not yet gone; 0 = none)
 static DWORD (WINAPI *g_kcNow)() = GetTickCount;    // the tests' clock
+static LPARAM (WINAPI *g_msgExtra)() = GetMessageExtraInfo;     // the tests' own
 static bool Aiming(BYTE *ui) { return *(DWORD *)(ui + UI_TARGET_MODE) && *(DWORD *)(ui + UI_MODE) == *(DWORD *)(ui + UI_TARGET_MODE); }
 static bool g_kcHad[12];            // the card slot had a button with something on it, last seen with no reticle up
 static BYTE *CardSlot(BYTE *ui, int slot) {
@@ -7736,45 +8565,177 @@ static void KeyCastSnapshot() {
         BYTE *ui = (BYTE *)GameUi(), *b;
         if (!ui || Aiming(ui))
             return;
+        g_kcAimVk = 0;
         for (int i = 0; i < 12; i++)
             g_kcHad[i] = (b = CardSlot(ui, i)) && *(DWORD *)(b + BTN_DATA);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
-// our click still out: it went out under 250 ms ago and the target mode it was for is still up
+// our click still out: the target mode it was for still up, and the game not had it long enough (KC_LAND_GAP
+// after it reached the game, else 250 ms after it went)
 static bool ClickOut(BYTE *ui) {
     if (!g_kcFiredAt)
         return false;
-    if (!Aiming(ui) || g_kcNow() - g_kcFiredAt >= KC_CLICK_OUT)
+    DWORD now = g_kcNow(), landed = g_kcLandedAt;
+    if (!Aiming(ui) || now - g_kcFiredAt >= KC_CLICK_OUT || landed && now - landed >= KC_LAND_GAP)
         return g_kcFiredAt = 0, false;
     return true;
+}
+// a left button-up through the game's window: ours (our mark) -> the game has our click
+static void KeyCastLanded() {
+    if (g_kcFiredAt && !g_kcLandedAt && g_msgExtra() == (LPARAM)KC_CLICK_TAG) {
+        DWORD now = g_kcNow();
+        g_kcLandedAt = now ? now : 1;
+    }
+}
+// the click at the cursor, Shift kept for a queued order: down for this key (its message's state); still
+// down -> kept, up by now (sent with the key) -> pressed around the click; rightUp: let go already
+static void KeyCastClick(WPARAM vk, bool rightUp) {
+    g_kcLandedAt = 0, g_kcFiredAt = g_kcNow(), g_kcFiredVk = (LONG)vk, g_kcAimVk = (LONG)vk;
+    if (!g_kcFiredAt)
+        g_kcFiredAt = 1;
+    g_kcLastClick = g_kcFiredAt;
+    bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    g_click((!shift ? 0 : (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 3) | (rightUp ? 4 : 0));
+    g_shared->qkClicked++;
+}
+// A sub menu on the card (a skill that opens one: the Paladin's): its buttons sit where the card's own
+// were, so the card's keys would press the wrong ones (the user, 2026-11-01: R pressed the sub menu's
+// Cancel, slot 11). WFE has a key set for it ("SA" keybinds, table 0x10143324) and uses it when
+// (0x100675cf..0x10067619) the card's list at +0x1b4 (a TSList: +0x1bc its first node, ~ a tag when
+// empty; set up by the card's ctor +3d158d) holds a node whose +8 isn't 0; the same check here.
+static const DWORD CARD_MENUS = 0x1bc;
+static bool SubMenuOpen(BYTE *ui) {
+    BYTE *card = *(BYTE **)(ui + 0x3c8);
+    DWORD n = card ? *(DWORD *)(card + CARD_MENUS) : 0;
+    return n - 0x10000 <= 0x7ffeffff && *(DWORD *)(n + 8);
+}
+// Quickcast keys passed on to the game (not pressed by us), by why: every 10 s, if any, one log line (FollowKeyCast).
+// A user's report, 2026-12-03: for a while neither moving nor skills worked, and nothing in the log said why.
+enum { KP_MODS, KP_CHAT, KP_BAR, KP_BUSY, KP_DIALOG, KP_EMPTY, KP_NOT_BUTTON, KP_COOLING, KP_HIDDEN, KP_N };
+static volatile LONG g_kcPass[KP_N];
+static bool KcPass(int why) { InterlockedIncrement(&g_kcPass[why]); return false; }
+static void KcPassLog(DWORD now) {
+    static DWORD at;
+    if (now - at < 10000)
+        return;
+    at = now;
+    static const char *NAMES[KP_N] = { "Ctrl / Alt held", "the chat open", "the top menu bar hidden", "the game UI busy [ui+0x258]",
+        "a map's dialog up", "an empty slot", "not a game button", "cooling down", "under a reticle's card" };
+    char line[400];
+    int n = 0, total = 0;
+    for (int i = 0; i < KP_N; i++) {
+        LONG c = InterlockedExchange(&g_kcPass[i], 0);
+        if (c && n >= 0 && n < (int)sizeof(line) - 60)
+            n += sprintf_s(line + n, sizeof(line) - n, "%s%s %ld", n ? ", " : "", NAMES[i], c), total += c;
+    }
+    static int logs;
+    if (total && logs++ < 200)
+        Log("quickcast keys: %d passed on to the game in 10 s (not pressed by us): %s", total, line);
+}
+// Your selection, followed (the display pass, on the game thread): when its active unit stops being one of yours, and
+// when it is again, with how long since our last click went out (a click of ours that missed the reticle lands as a
+// plain click and selects what's under the cursor: an ally's card then takes your keys, and right-clicks order nothing)
+static void SelectionWatch() {
+    static int was = -1;            // 1 yours, 0 not (another's unit, or nothing), -1 not in a game
+    static DWORD since;
+    static int logs;
+    int now = -1, owner = -1;
+    BYTE *u = nullptr;
+    __try {
+        BYTE *state;
+        int local = GameUi() ? LocalPlayer(&state) : -1;
+        if (local >= 0) {
+            BYTE *player = *(BYTE **)(state + 0x58 + 4 * local), *sel = player ? *(BYTE **)(player + SEL_PLAYER_SELECTION) : nullptr;
+            u = sel ? *(BYTE **)(sel + SEL_ACTIVE) : nullptr;
+            owner = u && IsUnit(u) ? *(int *)(u + UNIT_OWNER) : -1;
+            now = owner == local ? 1 : 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        now = -1;
+    }
+    if (now == was)
+        return;
+    DWORD t = g_kcNow();
+    if (was == 1 && now == 0 && logs < 40) {
+        logs++;
+        DWORD fired = g_kcLastClick;
+        char ago[48] = "none out yet";
+        if (fired)
+            sprintf_s(ago, "went out %lu ms before", t - fired);
+        Log("selection: your unit is no longer selected (now %s %p, owner %d); our last click %s", u ? "unit" : "nothing", u, owner, ago);
+    } else if (was == 0 && now == 1 && logs < 40) {
+        logs++;
+        Log("selection: one of yours selected again after %.1f s", (t - since) / 1000.0);
+    }
+    was = now, since = t;
 }
 static bool KeyCast(WPARAM vk) {
     Shared *s = g_shared;
     if (!vk || vk > 0xff || !g_getUi || s->qkState != 1)
         return false;
-    int slot = -1;
-    for (int i = 0; i < 18 && slot < 0; i++)
-        if (s->qkVk[i] == vk)
-            slot = i;
-    if (slot < 0 || (GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000))
-        return false;                   // not a quickcast key, or Ctrl / Alt with it: the game's
+    bool any = false;
+    for (int i = 0; i < 18 && !any; i++)
+        any = s->qkVk[i] == vk || i < 12 && s->qkSubVk[i] == vk;
+    if (!any)
+        return false;                   // not a quickcast key: the game's
+    if ((GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000))
+        return KcPass(KP_MODS);         // Ctrl / Alt with it: the game's
     static int logs;
     __try {
         BYTE *ui = (BYTE *)GameUi();
         if (!ui)
             return false;
         BYTE *a = *(BYTE **)(ui + UI_CHAT_STATE), *b = *(BYTE **)(ui + UI_UPPER_BAR);
-        if ((a && *(DWORD *)(a + 0x1dc)) || (b && !*(DWORD *)(b + 0x164)) || *(DWORD *)(ui + UI_BUSY))
+        if (a && *(DWORD *)(a + 0x1dc))
+            return KcPass(KP_CHAT);
+        if (b && !*(DWORD *)(b + 0x164))
+            return KcPass(KP_BAR);
+        if (*(DWORD *)(ui + UI_BUSY))
+            return KcPass(KP_BUSY);
+        if (DialogUp(ui))
+            return KcPass(KP_DIALOG);   // (a map's dialog up: its buttons' keys, Q Prev / E Next on TWRPG's teleport)
+        // the card's slots from the sub menu's keys while one is open, the inventory's always from qkVk
+        // (sub menu keys off, none set: the card's keys always, as before layout 45)
+        bool anySub = false;
+        for (int i = 0; i < 12 && !anySub; i++)
+            anySub = s->qkSubVk[i] != 0;
+        bool sub = anySub && SubMenuOpen(ui);
+        const BYTE *card = sub ? s->qkSubVk : s->qkVk;
+        int slot = -1;
+        for (int i = 0; i < 18 && slot < 0; i++)
+            if ((i < 12 ? card[i] : s->qkVk[i]) == vk)
+                slot = i;
+        s->qkSubSeen += sub;
+        // what the card's menu list holds each time the check turns (the user, 2026-11-01: sub menus
+        // worked, the card's own keys stopped quickcasting: is it set outside sub menus too?)
+        static int subWas = -1, turns, subLogs;
+        bool turned = anySub && (int)sub != subWas && turns < 40;
+        if (turned || sub && subLogs < 20) {
+            turns += turned, subLogs += sub, subWas = sub;
+            DWORD n = *(DWORD *)(*(BYTE **)(ui + 0x3c8) + CARD_MENUS);
+            DWORD w[6] = {};
+            if (n - 0x10000 <= 0x7ffeffff)
+                memcpy(w, (void *)n, sizeof w);
+            // slot 11: the sub menu's Cancel in one, an ability (R) on TWRPG's own card
+            BYTE *b11 = CardSlot(ui, 11), *d11 = b11 ? *(BYTE **)(b11 + BTN_DATA) : nullptr, *a11 = d11 ? *(BYTE **)(d11 + DATA_ABILITY) : nullptr;
+            Log("quickcast keys: key %02X: %s (the card's +0x%lX node %08lX: %08lX %08lX [+8] %08lX %08lX %08lX %08lX; slot 11 %s '%s') -> %s",
+                (DWORD)vk, sub ? "a sub menu open, its keys" : "the card's own keys", CARD_MENUS, n, w[0], w[1], w[2], w[3], w[4], w[5],
+                !d11 ? "empty" : a11 ? "ability" : "a button, no ability", a11 ? IdText(*(DWORD *)(a11 + 0x34)).s : "",
+                slot < 0 ? "the game's" : slot < 12 ? "a card slot" : "an item");
+        }
+        if (slot < 0)
             return false;
         BYTE *btn = slot < 12 ? CardSlot(ui, slot) : ItemButton(ui, slot - 12);
         bool there = btn && *(DWORD *)(btn + BTN_DATA), aiming = Aiming(ui);
         if (slot < 12 && !aiming)
             g_kcHad[slot] = there;
+        if (!aiming)
+            g_kcAimVk = 0;
         // a reticle up: the card shows only Cancel; the slot had something before it: cancel it, then this key
         bool hidden = !there && aiming && slot < 12 && g_kcHad[slot];
         if (!there && !hidden)
-            return false;               // an empty slot: the game's
+            return KcPass(KP_EMPTY);    // an empty slot: the game's
         DWORD vt = hidden ? 0 : *(DWORD *)btn;
         BYTE *fn = !hidden && InImage(vt, g_imageSize) && !PageIs((void *)vt, EXEC) ? *(BYTE **)(vt + BTN_CLICK) : nullptr;
         // the game's click, or ours from Allies' abilities (CCommandButton's entry +0x6c while it's on: it
@@ -7782,13 +8743,23 @@ static bool KeyCast(WPARAM vk) {
         if (!hidden && (!fn || (!IsGameCode(fn) && fn != (BYTE *)AllyClickHook))) {
             if (logs++ < 3)
                 Log("quickcast keys: slot %d's button %p isn't a game button (vtable %08lX): the game's key", slot, btn, vt);
-            return false;
+            return KcPass(KP_NOT_BUTTON);
         }
         float left = 0, total = 0;
         if (!hidden && (ButtonCooldown(btn, &left, &total) & CD_COOLING))
-            return false;               // cooling down: not pressed (as WFE), the game says so
+            return KcPass(KP_COOLING);  // cooling down: not pressed (as WFE), the game says so
+        // its own reticle still up, our click missed (the game had it, or 250 ms): click again at once, as WFE
+        // (0x100678b4: a reticle up before the key -> its fire), no Esc and no wait
+        if (aiming && (LONG)vk == g_kcAimVk && !ClickOut(ui)) {
+            KeyCastClick(vk, false);
+            static int again;
+            if (again++ < 5)
+                Log("quickcast keys: key %02X with its own reticle still up (our click missed): clicked again", (DWORD)vk);
+            return true;
+        }
         if (aiming && !ClickOut(ui) && g_oldProc && g_gameWnd) {
             DWORD now = g_kcNow();
+            g_kcAimVk = 0;                  // (cancelled: another key's now)
             if (!g_kcHeldVk || g_kcHeldVk != (LONG)vk)
                 g_kcHeldVk = (LONG)vk, g_kcHeldAt = now;
             if (!g_kcCancelAt || now - g_kcCancelAt >= KC_CANCEL_GAP) {
@@ -7813,23 +8784,20 @@ static bool KeyCast(WPARAM vk) {
             return true;
         }
         if (hidden)
-            return false;               // (no button to press: the game's)
+            return KcPass(KP_HIDDEN);   // (no button to press: the game's)
+        // the right button down (a right-click attack spammed with the keys): let go first, as WFE before its
+        // press (0x10067938); the click then needn't again
+        bool rightUp = (GetKeyState(VK_RBUTTON) & 0x8000) != 0;
+        if (rightUp)
+            g_rightUp();
         DWORD flags = *(DWORD *)(btn + BTN_FLAGS);
         *(DWORD *)(btn + BTN_FLAGS) = flags | 2;
         ((ClickFn)fn)(btn, 0, 1);
         *(DWORD *)(btn + BTN_FLAGS) = flags;
         s->qkPressed++;
         bool aim = Aiming(ui);
-        if (aim) {
-            g_kcFiredAt = g_kcNow(), g_kcFiredVk = (LONG)vk;
-            if (!g_kcFiredAt)
-                g_kcFiredAt = 1;
-            // Shift for a queued order: down for this key (its message's state); still down -> kept,
-            // up by now (sent with the key) -> pressed around the click
-            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            g_click(!shift ? 0 : (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 3);
-            s->qkClicked++;
-        }
+        if (aim)
+            KeyCastClick(vk, rightUp);
         static int told;
         if (told++ < 3)
             Log("quickcast keys: key %02X pressed slot %d's button %p (vtable +%06lX)%s", (DWORD)vk, slot, btn, vt - (DWORD)g_base,
@@ -7851,13 +8819,16 @@ static void KeyCastHeld() {
 // the worker's part: the window ours while the companion wants the keys; a held-back key posted
 // to the game thread once the target mode it waited for has ended (t: this round's Targeting())
 static void FollowKeyCast(int t) {
+    KcPassLog(g_kcNow());
     if (g_kcHeldVk && g_gameWnd && g_kcMsg) {
         DWORD now = g_kcNow();
         if (now - g_kcHeldAt > KC_HOLD_MAX)
             g_kcHeldVk = 0, g_kcCancelAt = 0;
-        else if (t != 1 || !g_kcCancelAt && now - g_kcFiredAt >= KC_CLICK_OUT)      // after our Esc: once the target mode is gone
-            PostMessageA(g_gameWnd, g_kcMsg, 0, 0);
+        else if (t != 1 || !g_kcCancelAt && (now - g_kcFiredAt >= KC_CLICK_OUT || g_kcLandedAt && now - g_kcLandedAt >= KC_LAND_GAP))
+            PostMessageA(g_gameWnd, g_kcMsg, 0, 0);     // (after our Esc: once the target mode is gone)
     }
+    if (t != 1)
+        g_kcAimVk = 0;                  // no reticle up: none of ours
     Shared *s = g_shared;
     if (s->qkState == 3 || !g_getUi)
         return;
@@ -7868,16 +8839,40 @@ static void FollowKeyCast(int t) {
             return;
         }
         s->qkState = 1;
-        int n = 0;
+        int n = 0, ns = 0;
         for (int i = 0; i < 18; i++)
-            n += s->qkVk[i] != 0;
-        Log("quickcast keys: on (%d slots: their buttons pressed as the key comes, as WFE)", n);
+            n += s->qkVk[i] != 0, ns += i < 12 && s->qkSubVk[i] != 0;
+        Log("quickcast keys: on (%d slots, %d in sub menus: their buttons pressed as the key comes, as WFE)", n, ns);
     } else if (!s->qkOn && s->qkState == 1) {
         s->qkState = 0;
         static int offs;
         if (offs++ < 5)
             Log("quickcast keys: off");
     }
+}
+
+// the worker's part: whether the game's chat box is open (the check WFE and KeyCast make), for the companion: its
+// own count (Enter, Esc, a click) drifted, and a click counted as chat closed, so remaps typed in the chat (the
+// user's report, 2026-11-01: 5, remapped to an item, typed 1 with the chat open)
+static void FollowChat() {
+    DWORD st = 0, dl = 0, frame = 0;
+    if (g_getUi)
+        __try {
+            BYTE *ui = (BYTE *)GameUi(), *a = ui ? *(BYTE **)(ui + UI_CHAT_STATE) : nullptr;
+            st = !ui ? 0 : a && *(DWORD *)(a + 0x1dc) ? 2 : 1;
+            dl = !ui ? 0 : DialogUp(ui) ? 2 : 1;
+            frame = ui ? *(DWORD *)(ui + UI_DIALOG) : 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            st = 0, dl = 0;
+        }
+    static DWORD was, dlWas;
+    static int logs, dlLogs;
+    if (st != was && logs < 40)
+        logs++, Log("chat: %s (the game's)", st == 2 ? "open" : st == 1 ? "closed" : "no game UI");
+    if (dl != dlWas && dlLogs < 40)
+        dlLogs++, Log("dialog: %s (frame %08lX)", dl == 2 ? "a map's dialog shown: remaps stand aside" : dl == 1 ? "none" : "no game UI", frame);
+    was = st, g_shared->chatState = st;
+    dlWas = dl, g_shared->dialogState = dl;
 }
 
 // -- the loop ----------------------------------------------------------------------
@@ -7911,7 +8906,7 @@ static bool LiveModuleThere(const Shared *s) {
 static void SwitchesOff() {
     Shared *s = g_shared;
     s->hbOn = s->hcOn = s->wsOn = s->fpsOn = s->latOn = s->uiHide = s->itOn = s->hnOn = s->mbOn = s->prOn = s->tmWant = s->scHeld = s->ulOn = s->ttOn = s->fmOn = s->csOn = s->alOn = s->pingOn = s->hrWant = 0;
-    s->bbScale = 0, s->blOn = 0, s->utOn = 0, s->dmOn = 0, s->bbUp = 0;
+    s->bbScale = 0, s->blOn = 0, s->utOn = 0, s->dmOn = 0, s->bbUp = 0, s->csrOn = 0, s->icOn = 0, s->mhOn = 0;
     SecureZeroMemory(s->blPassword, sizeof(s->blPassword));
     s->qcUntil = 0;
     s->qkOn = 0, s->qkState = s->qkState == 3 ? 3 : 0;
@@ -7936,6 +8931,8 @@ static void RestoreAll() {
     if (g_wsApplied)
         PointProjection(false), g_wsApplied = false;
     SwapBarExtras(false), SwapBarUpdate(false), FpsPatch(false, true), LatencyRestore(true), CountdownRestore(true), AlliesHook(false);
+    if (g_vsHooked)
+        g_vsOff = 0, VsSites(false);    // (the device keeps vsync off till its next reset)
 }
 // on the game thread: the last of it, and the window back
 static void FinalPass() {
@@ -8123,6 +9120,7 @@ static void Run() {
         FollowDamage(GetTickCount());           // (not t: that's Targeting()'s, which kept the names from being read again)
         FollowTargetMode();
         FollowKeyCast(t);
+        FollowChat();
         QueueDisplay();
         QueueFrames();
         QueueSweeps();
@@ -8183,9 +9181,18 @@ static DWORD WINAPI Worker(void *) {
     return 0;
 }
 
+// A *_s call given too small a buffer (a sprintf_s's text longer than its buffer) calls the CRT's invalid-parameter
+// handler, whose default ends the process: here the game's (a security check, 2026-10-31: the pings' text, 128
+// characters, from a unit's and an ability's names that can add up to more). Ours just returns: the call gives -1 and
+// an empty string, the game goes on. The CRT is the module's own (/MT): the game's isn't touched.
+static volatile LONG g_badParams;
+static void __cdecl NoAbort(const wchar_t *, const wchar_t *, const wchar_t *, unsigned, uintptr_t) { InterlockedIncrement(&g_badParams); }
+static void NoAbortOnOverflow() { _set_invalid_parameter_handler(NoAbort); }
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_self = inst;
+        NoAbortOnOverflow();
         DisableThreadLibraryCalls(inst);
         GetModuleFileNameA(inst, g_logPath, MAX_PATH);
         char *slash = strrchr(g_logPath, '\\');
@@ -8213,18 +9220,18 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         ZeroMemory(g_shared, sizeof(Shared));
         g_shared->magic = 'TWC1';
-        g_shared->layout = 42;
+        g_shared->layout = 54;
         g_shared->stamp = ((IMAGE_NT_HEADERS *)((BYTE *)inst + ((IMAGE_DOS_HEADER *)inst)->e_lfanew))->FileHeader.TimeDateStamp;
         sprintf_s(name, "Local\\TWC_GameQc_%lu", GetCurrentProcessId());
         g_wake = CreateEventA(nullptr, FALSE, FALSE, name);
-        Log("---- twc-game.dll loaded into pid %lu", GetCurrentProcessId());
+        Log("---- twc-game.dll loaded into pid %lu (built %s %s)", GetCurrentProcessId(), __DATE__, __TIME__);
         HANDLE t = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr);
         if (t)
             CloseHandle(t);
     } else if (reason == DLL_PROCESS_DETACH) {
         g_stop = 1;
         if (!reserved)
-            Unsubclass(), g_portraitSlot && SwapPortrait(false), g_prSites && g_portraitHooked && PointSites(false), g_wsApplied && PointProjection(false), SwapBarExtras(false), SwapBarUpdate(false), FpsPatch(false, true), LatencyRestore(true), CountdownRestore(true), AlliesHook(false), g_mtHooked && MapTextSites(false);  // FreeLibrary, not the game exiting: give back the window, the bar update, the limiter, the latency getters, the allies hooks
+            Unsubclass(), g_portraitSlot && SwapPortrait(false), g_prSites && g_portraitHooked && PointSites(false), g_wsApplied && PointProjection(false), SwapBarExtras(false), SwapBarUpdate(false), FpsPatch(false, true), LatencyRestore(true), CountdownRestore(true), AlliesHook(false), g_mtHooked && MapTextSites(false), g_vsHooked && VsSites(false);  // FreeLibrary, not the game exiting: give back the window, the bar update, the limiter, the latency getters, the allies hooks
                                                     // (the frame limit setting and widescreen need the game thread: they stay)
         if (g_shared)
             g_shared->status = 3;

@@ -44,7 +44,7 @@ latest commit of the `beta` branch: on start and once an hour it compares
 its files with GitHub's (by git blob hash), downloads only the changed ones
 and restarts (in the middle of a game: once Warcraft III isn't focused). Tray
 menu: *Check for companion updates*, or *Check for updates* on the Settings page
-(which also shows the current commit and when it last checked). Settings, `HiddenFiles.txt` and `web\`
+(which also shows the current commit and when it last checked). Settings, `HiddenFiles.txt` (older versions) and `web\`
 are never touched. `[SelfUpdate] branch=` / `auto=0` in the ini change the
 branch or turn it off; a `.no-self-update` file next to the script turns it
 off too (for a dev checkout whose files are ahead of GitHub).
@@ -53,7 +53,10 @@ Double-click **`tw-companion.ahk`**. It relaunches itself as admin (WC3 Reforged
 usually runs elevated, and key sends need matching elevation).
 
 - Settings persist to `tw-companion.ini` (next to the script).
-- Hidden files persist to `HiddenFiles.txt`.
+- Each save's (or series') favourite, ignore, load message and Remap profile are one
+  `[Save <name>]` section there (`[Save knight#*]` for a series). Before 2026-11-16 they were in
+  `[Loader] pinned`, `HiddenFiles.txt`, `[LoaderMsg]` and `[LoadProfiles]`: moved over once
+  at start-up, then removed.
 
 ## Control hotkeys (fixed)
 
@@ -94,6 +97,20 @@ next to the script records each change and each quickcast with the time.
   (nothing / once per load / N options picked at random). Double-click,
   Enter or **LOAD** loads the selected save (arrows / PgUp / PgDn / wheel to move).
   `-convert <name>` is sent automatically (turn it off under Settings).
+  The list follows the save folder: a save TWRPG writes (or one added, renamed or
+  removed) shows up while the page is open. Only new or changed files are read, so
+  the list and `-l` / `-sn` stay quick with hundreds of saves.
+  Select a numbered save (a series row is its newest) and the bottom of the list shows
+  what changed since the number before it: the hero and level (`Lancer 240 → 243`), items
+  gained on the left and lost on the right with their slot (`+ Calamity (inventory 2)`), or
+  "Same items as #92". An item that only moved (bag to inventory) isn't counted.
+  Right-click a series for **Archive older saves** (keep the newest 1 / 3 / 5 / 10):
+  after a confirm, the older numbers move to an `Archive` folder inside the save
+  folder. They leave the list and `-l`, nothing is deleted, and a name already in
+  `Archive` is never overwritten.
+  On 1.28f with the game module, each line of a load waits for the game's chat box
+  to be closed (up to 1 s) and stops the load if it stays open, so codes never go in
+  as hotkeys.
   **In-game commands** (also under the **?** next to search): type in WC3 chat
   - `-l sniper` / `-load sniper`: the closest match (exact name, then starts
     with, then contains; favourites, then newest, win ties)
@@ -105,7 +122,14 @@ next to the script records each change and each quickcast with the time.
     `-save knight#93` after `knight#92` (not one remembered from an earlier day:
     you may be on another hero). TWRPG's `-save` drops spaces and saves
     lowercase (`-save Sorc 3` writes `sorc3.txt`), so `-sn` types names that
-    way, and `-l` ignores spaces when matching (`-l sorc 3` finds `sorc3`)
+    way, and `-l` ignores spaces when matching (`-l sorc 3` finds `sorc3`).
+    It then watches the save folder: "Saved knight#93" once the file is
+    written, or, if none comes within 10 s, says so and `-ll` / `-sn` stay on
+    the save before
+  - Every chat line the companion types (loads, `-sn`, hosting, macros, pings)
+    first checks that Warcraft III is still the window in front; if a popup or
+    Alt+Tab took it, the load stops ("Load stopped: … 3 of 5 codes sent")
+    instead of typing the codes into that window
 
   **Numbered saves.** Saves ending in a number (`knight#91`, `knight#92`, or
   `sniper_007`) are one *series*: a single row named after it (`knight`, or the
@@ -139,7 +163,7 @@ next to the script records each change and each quickcast with the time.
   only be on one slot (setting it again moves it), and keys the companion
   uses (F8, Esc, macros, overlay) are refused. Esc or Backspace (or *Clear*)
   clears a slot. The QC pill on a slot (or right-click) toggles its quickcast. Remaps are live whenever the tool is On.
-  **Quickcast** casts at the cursor; held, it repeats (every 40 ms by default).
+  **Quickcast** casts at the cursor; held, it repeats (every 80 ms by default, 400 ms after a cast).
   *Quickcast Setup* on the toolbar runs a one-time setup in game, per game
   version and window size (kept in the ini, so updates don't lose it; it
   also tunes itself as you play): point at Move and press Space, point at the

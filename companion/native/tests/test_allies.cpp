@@ -6,7 +6,7 @@
 #include "../twc-game.cpp"
 #include "check.h"
 #include <stddef.h>
-static_assert(offsetof(Shared, alOn) == 848 && offsetof(Shared, pingText) == 864 && offsetof(Shared, tmMinutes) == 992 && offsetof(Shared, cdSize) == 1000 && offsetof(Shared, hrWant) == 1016 && offsetof(Shared, hrName) == 1416 && offsetof(Shared, bbScale) == 2580 && offsetof(Shared, blAccount) == 2604 && offsetof(Shared, blGame) == 2704 && offsetof(Shared, utOn) == 2736 && offsetof(Shared, qcState) == 2744 && offsetof(Shared, qkOn) == 2768 && offsetof(Shared, dmOn) == 2804 && offsetof(Shared, dmColour) == 3524 && offsetof(Shared, dmLocal) == 3588 && offsetof(Shared, btKnownSeq) == 3592 && offsetof(Shared, dmRingSeq) == 4244 && offsetof(Shared, dmRingAbility) == 59052 && offsetof(Shared, bbUp) == 59052 + 8192 + 512 + 4096 && offsetof(Shared, bcOn) == 59052 + 8192 + 512 + 4096 + 8 && sizeof(BcCast) == 28 && sizeof(Shared) == 59052 + 8192 + 512 + 4096 + 8 + 12 + 128 * 28 + 16 + 8 + 32 + 4 + 4 + 8 + 4 && offsetof(Shared, pvData) == offsetof(Shared, bcWatchAlive) + 4, "layout 42");
+static_assert(offsetof(Shared, alOn) == 848 && offsetof(Shared, pingText) == 864 && offsetof(Shared, tmMinutes) == 992 && offsetof(Shared, cdSize) == 1000 && offsetof(Shared, hrWant) == 1016 && offsetof(Shared, hrName) == 1416 && offsetof(Shared, bbScale) == 2580 && offsetof(Shared, blAccount) == 2604 && offsetof(Shared, blGame) == 2704 && offsetof(Shared, utOn) == 2736 && offsetof(Shared, qcState) == 2744 && offsetof(Shared, qkOn) == 2768 && offsetof(Shared, dmOn) == 2804 && offsetof(Shared, dmColour) == 3524 && offsetof(Shared, dmLocal) == 3588 && offsetof(Shared, btKnownSeq) == 3592 && offsetof(Shared, dmRingSeq) == 4244 && offsetof(Shared, dmRingAbility) == 59052 && offsetof(Shared, bbUp) == 59052 + 8192 + 512 + 4096 && offsetof(Shared, bcOn) == 59052 + 8192 + 512 + 4096 + 8 && sizeof(BcCast) == 28 && offsetof(Shared, blScreen) == 59052 + 8192 + 512 + 4096 + 8 + 12 + 128 * 28 + 16 + 8 + 32 + 4 + 4 + 8 + 4 + 12 + 64 + 12 + 4 + 16 + 12 && offsetof(Shared, pvData) == offsetof(Shared, bcWatchAlive) + 4 && offsetof(Shared, pvMore) == offsetof(Shared, hnCustom) + 4 && offsetof(Shared, qkSubVk) == offsetof(Shared, pvMore) + 64 && offsetof(Shared, csrOn) == offsetof(Shared, qkSubSeen) + 4 && offsetof(Shared, chatState) == offsetof(Shared, icState) + 4 && offsetof(Shared, dialogState) == offsetof(Shared, chatState) + 4 && offsetof(Shared, mbColour) == offsetof(Shared, dialogState) + 4 && offsetof(Shared, mhOn) == offsetof(Shared, blScreen) + 5 * 4 + 32 + 96 && offsetof(Shared, hnSize) == offsetof(Shared, mhOn) + 8 && offsetof(Shared, lcOn) == offsetof(Shared, hnSize) + 4 && sizeof(Shared) == offsetof(Shared, lcOn) + 8, "layout 54");
 
 static BYTE *img;
 static int displays, clicks;
@@ -157,6 +157,17 @@ int main() {
         *(DWORD *)(chatDlg + DIALOG_TO) = k, *(int *)(chatDlg + DIALOG_PLAYER) = -1, PingCommand(ui), to[k] = sh.pingChat;
     *(DWORD *)(chatDlg + DIALOG_TO) = 0, *(int *)(chatDlg + DIALOG_PLAYER) = 3, PingCommand(ui);
     CHECK(to[0] == 1 && to[1] == 2 && to[2] == 3 && to[3] == 1 && sh.pingChat == 4, "the chat opens to: all (0, no player), allies (1), observers (2), all (3), one player");
+    // by key (command 6): a slot's line as the hovered one's; a slot with no button: nothing. Every cooldown (command 7)
+    *(BYTE **)(top + TOP_HOVER) = nullptr, *(DWORD *)card = (DWORD)(img + 0xab0000);      // (a game object: the slot lookup checks)
+    int ps0 = PingSlot(ui, 0); char slotLine[128]; strcpy_s(slotLine, sh.pingText);
+    int ps5 = PingSlot(ui, 5), ps20 = PingSlot(ui, 20);
+    CHECK(ps0 == 1 && !strcmp(slotLine, "Paladin >> Holy Light | Cooldown: 8") && ps5 == 2 && ps20 == 2, "slot 0 by key: \"%s\"; slot 5 (no button) and 20: nothing", slotLine);
+    int pa1 = PingAllCooldowns(ui); char allLine[128]; strcpy_s(allLine, sh.pingText);
+    *(DWORD *)(ab + 0x20) = 0;
+    int pa2 = PingAllCooldowns(ui);
+    CHECK(pa1 == 1 && !strcmp(allLine, "Paladin >> On cooldown: Holy Light 8") && pa2 == 1 && !strcmp(sh.pingText, "Paladin >> Nothing on cooldown"),
+          "every cooldown: \"%s\", then \"%s\"", allLine, sh.pingText);
+    *(DWORD *)(ab + 0x20) = 0x200, *(BYTE **)(top + TOP_HOVER) = btn;
     // DISPLAYMINUTES: whole seconds by default (WFE's), m:ss with it on
     char t1[12], t2[12], t3[12];
     TimeText(95, t1, sizeof(t1), false), TimeText(95, t2, sizeof(t2), true), TimeText(0.46f, t3, sizeof(t3), false);
@@ -276,6 +287,13 @@ int main() {
     CHECK(sp == 1 && strstr(sh.pingText, "(Level 12) >> HP 1.5K / ") && strstr(sh.pingText, "| Mana 40 / "), "the portrait: \"%s\"", sh.pingText);
     char n1[16], n2[16], n3[16], n4[16], n5[16], n6[16];
     ShortNum(812, n1, sizeof(n1)), ShortNum(45600, n2, sizeof(n2)), ShortNum(1234567, n3, sizeof(n3)), ShortNum(250e6f, n4, sizeof(n4)), ShortNum(2e6f, n5, sizeof(n5)), ShortNum(999.6f, n6, sizeof(n6));
+    // a text longer than its *_s buffer: the module's handler returns (-1, an empty string), the game isn't ended
+    NoAbortOnOverflow();
+    char tiny[8], longText[200];
+    memset(longText, 'x', sizeof(longText) - 1), longText[sizeof(longText) - 1] = 0;
+    LONG before = g_badParams;
+    int r8 = sprintf_s(tiny, "%s", longText);
+    CHECK(r8 == -1 && !tiny[0] && g_badParams == before + 1, "an overflowing sprintf_s: -1 and an empty string, the process goes on (the game's would have ended)");
     CHECK(!strcmp(n1, "812") && !strcmp(n2, "45.6K") && !strcmp(n3, "1.23M") && !strcmp(n4, "250M") && !strcmp(n5, "2M") && !strcmp(n6, "1K"),
           "the ping's numbers short: %s, %s, %s, %s, %s, %s", n1, n2, n3, n4, n5, n6);
     Verdict();

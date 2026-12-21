@@ -24,8 +24,11 @@ static int __fastcall FakePress(BYTE *b, int, int arg) {
     return 1;
 }
 static int __fastcall FaultPress(BYTE *, int, int) { return *(volatile int *)8; }
-static int clicks; static DWORD clickFlags;
+static int clicks, rightUps, rightUpAtPress; static DWORD clickFlags;
 static void FakeClick(DWORD f) { clicks++, clickFlags = f; }
+static void FakeRightUp() { rightUps++, rightUpAtPress = presses; }
+static LPARAM extra;
+static LPARAM WINAPI FakeExtra() { return extra; }
 static int gameKeys, gameChars, gameEsc;
 static DWORD fakeNow;
 static DWORD WINAPI FakeNow() { return fakeNow; }
@@ -61,7 +64,7 @@ int main() {
     BYTE *console = ui + 0x300; *(BYTE **)(ui + 0x3c4) = console; *(BYTE **)(console + 0x148) = inv;
     *(int *)(inv + 0x12c) = 6; *(BYTE **)(inv + 0x130) = (BYTE *)invTab;
     for (int i = 0; i < 6; i++) { Button(items[i], 12 + i, false, (DWORD)btnVt); *(BYTE **)(invTab[i] + 4) = items[i]; }
-    g_getUi = FakeGetUi; g_click = FakeClick;
+    g_getUi = FakeGetUi; g_click = FakeClick; g_rightUp = FakeRightUp; g_msgExtra = FakeExtra;
     // TWRPG's keys: Q W E R the bottom row (slots 8-11), items on the numpad
     g_shared->qkVk[8] = 'Q', g_shared->qkVk[9] = 'W', g_shared->qkVk[10] = 'E', g_shared->qkVk[12] = VK_NUMPAD7;
     WNDCLASSA wc = {}; wc.lpfnWndProc = GameProc; wc.lpszClassName = "Warcraft III"; wc.hInstance = GetModuleHandleA(0);
@@ -90,6 +93,11 @@ int main() {
     syncVk[VK_CONTROL] = 1;
     CHECK(!KeyCast('Q') && presses == 2, "Ctrl+Q: the game's (a control group or so)");
     syncVk[VK_CONTROL] = 0;
+    // the keys passed on to the game, counted by why (the 10 s log line): cooling, empty, Ctrl; keys that don't quickcast not
+    CHECK(g_kcPass[KP_COOLING] >= 1 && g_kcPass[KP_EMPTY] >= 1 && g_kcPass[KP_MODS] == 1 && g_kcPass[KP_CHAT] == 0,
+        "passed on, counted by why: cooling %ld, empty %ld, Ctrl %ld (keys that don't quickcast not counted)", g_kcPass[KP_COOLING], g_kcPass[KP_EMPTY], g_kcPass[KP_MODS]);
+    KcPassLog(g_kcNow() + 20000);
+    CHECK(g_kcPass[KP_COOLING] == 0 && g_kcPass[KP_EMPTY] == 0 && g_kcPass[KP_MODS] == 0, "logged: the counts start again");
     syncVk[VK_SHIFT] = asyncVk[VK_SHIFT] = 1; Idle();
     KeyCast('Q');
     DWORD held = clickFlags;
@@ -103,6 +111,9 @@ int main() {
     *(DWORD *)(upper + 0x164) = 0; bool c2 = KeyCast('Q'); *(DWORD *)(upper + 0x164) = 1;
     *(DWORD *)(chat + 0x1dc) = 1; bool c3 = KeyCast('Q'); *(DWORD *)(chat + 0x1dc) = 0;
     CHECK(!c1 && !c2 && !c3 && presses == before, "WFE's checks: [ui+0x258], the upper bar's +0x164 = 0, [[ui+0x3fc]+0x1dc]: not now");
+    *(DWORD *)(ui + UI_DIALOG_MODE) = 0x77; *(DWORD *)(ui + UI_MODE) = 0x77; bool d1 = KeyCast('Q'); Idle();
+    bool d2 = KeyCast('W'); *(DWORD *)(ui + UI_DIALOG_MODE) = 0;
+    CHECK(!d1 && d2 && presses == before + 1, "a map's dialog up ([ui+0x1b4] = its mode [ui+0x244]): Q is the dialog's; gone: W pressed again");
     Idle();
     r = KeyCast(VK_NUMPAD7);
     CHECK(r && pressThis == items[0] && pressArg == 1, "Numpad 7: the first item's button pressed");
@@ -132,16 +143,45 @@ int main() {
     Idle(); fakeNow += 16;                          // the game read our click: cast, the target mode over
     KeyCastHeld();
     CHECK(heldBack && stillHeld && presses == p1 + 2 && pressThis == items[0] && !g_kcHeldVk, "Numpad 7 meanwhile: held back while the reticle is up, pressed once it ends");
+    // the click missed (the reticle still up): the same key clicks again at once, as WFE, no Esc, no press
     KeyCast('Q'); fakeNow += 300;
     int p2 = presses, k2 = clicks, e0 = gameEsc;
     bool took = KeyCast('Q');
-    bool cancelled = took && presses == p2 && gameEsc == e0 + 1 && g_kcHeldVk == 'Q';
-    fakeNow += 40; KeyCast('Q');                    // its repeat before the game read the Esc: no second Esc
-    bool oneEsc = gameEsc == e0 + 1;
-    FollowKeyCast(1);                               // still aiming: not posted
-    Idle(); fakeNow += 16; KeyCastHeld();            // the game read the Esc: the target mode over
-    CHECK(cancelled && oneEsc && presses == p2 + 1 && clicks == k2 + 1 && !g_kcHeldVk && !g_kcCancelAt,
-          "the reticle still up 300 ms after our click (it missed): cancelled with one Esc, then Q aims and clicks again");
+    CHECK(took && presses == p2 && clicks == k2 + 1 && gameEsc == e0 && !g_kcHeldVk,
+          "the reticle still up 300 ms after our click (it missed): Q clicks again at once (no Esc, no press)");
+    // the compromise: once the game has our click (its button-up with our mark through the window), 50 ms on
+    Idle(); fakeNow += 1000; KeyCast('Q');
+    int p8 = presses, k8 = clicks;
+    extra = 0; SendMessageA(wnd, WM_LBUTTONUP, 0, 0);     // the user's own click: not ours
+    bool notOurs = !g_kcLandedAt;
+    extra = (LPARAM)KC_CLICK_TAG; SendMessageA(wnd, WM_LBUTTONUP, 0, 0); extra = 0;
+    bool landed = g_kcLandedAt == fakeNow;
+    fakeNow += 20; KeyCast('Q');
+    bool early = presses == p8 && clicks == k8;
+    fakeNow += 40; KeyCast('Q');
+    CHECK(notOurs && landed && early && presses == p8 && clicks == k8 + 1,
+          "our click reached the game: its repeat 20 ms on dropped, 60 ms on (still aiming: it missed) clicked again");
+    fakeNow += 30; KeyCast('Q');
+    CHECK(clicks == k8 + 1, "that second click out, not reached the game yet: the next repeat dropped again");
+    // another key with our reticle up and the click had: Esc, then that key (as before)
+    extra = (LPARAM)KC_CLICK_TAG; SendMessageA(wnd, WM_LBUTTONUP, 0, 0); extra = 0;
+    fakeNow += 60;
+    int e3 = gameEsc, p7 = presses;
+    took = KeyCast(VK_NUMPAD7);
+    bool esc = took && gameEsc == e3 + 1 && g_kcHeldVk == VK_NUMPAD7 && !g_kcAimVk;
+    Idle(); KeyCastHeld();
+    CHECK(esc && presses == p7 + 1 && pressThis == items[0], "Numpad 7 with Q's reticle up (Q's click had): Esc, then the item");
+    // a reticle gone in between: none of ours
+    KeyCast('Q'); FollowKeyCast(0);
+    CHECK(!g_kcAimVk, "no reticle up (the worker's round): none of ours");
+    g_shared->qkOn = 1; FollowKeyCast(0);
+    // the right button down: let go before the press (as WFE 0x10067938), the click told so (flags 4)
+    Idle(); fakeNow += 1000; g_kcFiredAt = 0; syncVk[VK_RBUTTON] = 1;
+    int r0 = rightUps, pr = presses;
+    KeyCast('Q'); syncVk[VK_RBUTTON] = 0;
+    CHECK(rightUps == r0 + 1 && rightUpAtPress == pr && (clickFlags & 4), "the right button down: let go before the press, the click doesn't again");
+    Idle(); fakeNow += 1000; KeyCast('Q');
+    CHECK(rightUps == r0 + 1 && !(clickFlags & 4), "the right button up: nothing let go");
     // another ability's reticle up (waiting for a target), then a quickcast key: cancelled, then that key's ability
     Idle(); g_kcFiredAt = 0; fakeNow += 1000;
     *(DWORD *)(ui + UI_MODE) = *(DWORD *)(ui + UI_TARGET_MODE);
@@ -193,11 +233,60 @@ int main() {
     r = KeyCast('Q');
     *(DWORD *)btns[8] = (DWORD)btnVt;
     CHECK(r && presses == p0 + 1 && pressThis == btns[8] && pressArg == 1 && clicks == c0 + 1, "Allies' abilities' click hook in the entry: still pressed (through it) and clicked");
+    // a sub menu open (the Paladin's: its abilities on the top row, Cancel at slot 11): the card's keys from
+    // qkSubVk, never qkVk's (R was slot 11 = Cancel); the items' still; a node with +8 = 0 isn't one
+    static BYTE menuNode[0x20];
+    Idle(); g_kcFiredAt = 0; g_kcHeldVk = 0;
+    g_shared->qkVk[11] = 'R';
+    g_shared->qkSubVk[0] = 'Q', g_shared->qkSubVk[3] = 'R';
+    *(BYTE **)(card + CARD_MENUS) = menuNode; *(DWORD *)(menuNode + 8) = 1;
+    int p6 = presses;
+    bool subR = KeyCast('R') && presses == p6 + 1 && pressThis == btns[3];
+    Idle();
+    bool subQ = KeyCast('Q') && presses == p6 + 2 && pressThis == btns[0];
+    Idle();
+    bool subW = !KeyCast('W') && presses == p6 + 2;
+    bool subItem = KeyCast(VK_NUMPAD7) && pressThis == items[0];
+    Idle();
+    *(DWORD *)(menuNode + 8) = 0;
+    bool plainR = KeyCast('R') && pressThis == btns[11];
+    Idle();
+    *(DWORD *)(card + CARD_MENUS) = ~(DWORD)(card + 0x1b8);      // empty: the list's end tag (the ctor's)
+    bool emptyR = KeyCast('R') && pressThis == btns[11];
+    CHECK(subR && subQ && subW && subItem && plainR && emptyR && g_shared->qkSubSeen == 4,
+          "a sub menu open: R and Q press its slots 3 and 0 (not Cancel at 11), W (no sub menu key) is the game's, Numpad 7 still the item; "
+          "a node with +8 = 0 or the empty list's tag: the card's keys again (sub menu keys seen %lu)", g_shared->qkSubSeen);
+    g_shared->qkSubVk[0] = g_shared->qkSubVk[3] = 0;
+    *(BYTE **)(card + CARD_MENUS) = menuNode; *(DWORD *)(menuNode + 8) = 1; Idle();
+    bool offR = KeyCast('R') && pressThis == btns[11];
+    CHECK(offR && g_shared->qkSubSeen == 4, "sub menu keys off (none set): the card's keys even with the list's node set");
+    Idle();
+    *(DWORD *)(card + CARD_MENUS) = 0;
     // a button that faults: off for good, the key to the game
     Idle(); g_kcFiredAt = 0; g_kcHeldVk = 0;
     *(DWORD *)btns[11] = (DWORD)badVt; g_shared->qkVk[11] = 'T';
     r = KeyCast('T');
     CHECK(!r && g_shared->qkState == 3 && !KeyCast('Q'), "a press faulting: caught, quickcast keys off (state 3)");
+    // the click's inputs (built, never sent): the right button down (a right-click attack spammed with the keys)
+    // let go first, as WFE's fire (0x10066640); on the game thread its own key state
+    {
+        INPUT in[32];
+        auto has = [&](int n, DWORD f) { for (int i = 0; i < n; i++) if (in[i].type == INPUT_MOUSE && in[i].mi.dwFlags == f) return i; return -1; };
+        int n = ClickInputs(in, 0);
+        CHECK(n == 2 && has(n, MOUSEEVENTF_LEFTDOWN) == 0 && has(n, MOUSEEVENTF_LEFTUP) == 1 && has(n, MOUSEEVENTF_RIGHTUP) < 0,
+            "click, no button down: left down, left up only (%d inputs)", n);
+        syncVk[VK_RBUTTON] = 1;
+        n = ClickInputs(in, 0);
+        CHECK(n == 3 && has(n, MOUSEEVENTF_RIGHTUP) == 0 && has(n, MOUSEEVENTF_LEFTDOWN) == 1,
+            "click with the right button down (the game thread's state): right up first, then the click");
+        syncVk[VK_RBUTTON] = 0, asyncVk[VK_RBUTTON] = 1;
+        n = ClickInputs(in, 0);
+        CHECK(n == 2, "on the game thread only its own state counts (as WFE's GetKeyState): an async-only right button left alone");
+        HWND keep = g_gameWnd; g_gameWnd = nullptr;
+        n = ClickInputs(in, 0);
+        CHECK(n == 3 && has(n, MOUSEEVENTF_RIGHTUP) == 0, "off the game thread (the old request path): the mouse as it is");
+        g_gameWnd = keep, asyncVk[VK_RBUTTON] = 0;
+    }
     Unsubclass(); DestroyWindow(wnd);
     Verdict();
     return g_fails;

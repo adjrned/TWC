@@ -13,26 +13,29 @@
 ;  (green, to yellow at half, to red). Each owner's colour can be "player":
 ;  the unit owner's own player colour (layout 12; BarColoursDialog). The
 ;  module sets them right after the game's own bar update.
-;  Health numbers and mana bars (layout 11; they need the game's Storm.dll,
-;  both off by default): a number over each health bar ([HealthBars] numbers,
-;  numberMode current / max / percent) and a mana bar under the health bar
+;  Health numbers and mana bars (layout 11; they need the game's Storm.dll;
+;  numbers off by default, mana bars always on since 2026-11-01): a number over each health bar ([HealthBars] numbers,
+;  numberMode total / truncated / percent) and a mana bar under the health bar
 ;  of each unit with mana ([HealthBars] mana, manaHeight / manaWidth: times
 ;  the health bar's height / width, x0.25 to x2; width from layout 12).
 ;  Frames the module adds to the game; turning off takes them away.
-;  Portrait regen (layout 11, off by default, no Storm.dll needed): the
-;  portrait's own HP / mana lines become "cur / max +regen" (and the percent,
-;  [HealthBars] portraitPercent) right after the game writes them
-;  ([HealthBars] portrait). An option of Detailed tooltips since 2026-10-26:
-;  it's on only while that switch is.
+;  Portrait regen (layout 11): taken out of the companion on 2026-11-01 (the
+;  user's ask), always pushed off; the module's code for it stays.
 ; ============================================================================
 class HealthBarsEngine {
     section := "HealthBars"
-    static NUMBER_MODES := [["current", "Current"], ["max", "Current / max"], ["percent", "Percent"]]
+    ; the numbers' value, colour and whose bars (the user, 2026-11-01): [ini value, name, the module's value]
+    ; (truncated: 13k, the module's hnMode 3; an older module shows it as the total)
+    static NUMBER_MODES := [["current", "Total", 0], ["short", "Truncated", 3], ["percent", "Percent", 2]]
+    ; (layout 43) dynamic: green, to yellow at half, to red; owner: its bar's colour (the bars' own, or the owner's player colour)
+    static NUMBER_COLOURS := [["health", "Dynamic", 1], ["bar", "Owner", 2], ["custom", "Custom", 3]]
+    ; enemies: the creeps too (neutral hostile), as the bars' Enemies do in TWRPG
+    static NUMBER_WHO := [["numYours", "Player", 1], ["numAllies", "Allies", 2], ["numEnemies", "Enemies", 4 | 8]]
     ; [ini key, default RRGGBB or "player", name]
     static OWNERS := [["yours", "00FF00", "Yours"], ["allies", "0080FF", "Allies"], ["enemies", "FF0000", "Enemies"],
         ["hostile", "FF8000", "Neutral hostile"], ["passive", "A0A0A0", "Neutral passive"]]
     ; size key -> [default, smallest, largest]
-    static SIZES := Map("height", [1.5, 0.25, 4], "width", [1, 0.25, 4], "manaHeight", [0.75, 0.25, 2], "manaWidth", [1, 0.25, 2])
+    static SIZES := Map("height", [1.5, 0.25, 4], "width", [1, 0.25, 4], "manaHeight", [0.75, 0.25, 2], "manaWidth", [1, 0.25, 2], "numberSize", [1, 0.75, 2])
 
     __New(gameModule) {
         this.gm := gameModule
@@ -56,10 +59,6 @@ class HealthBarsEngine {
         return true
     }
     sizeLabel => "Size " HealthBarsEngine.Fmt(this.height) " / " HealthBarsEngine.Fmt(this.width)
-    setPortraitPercent(on) {
-        SetIni(on ? 1 : 0, this.section, "portraitPercent")
-        this.push()
-    }
     setNumberMode(i) {
         SetIni(HealthBarsEngine.NUMBER_MODES[i][1], this.section, "numberMode")
         this.push()
@@ -112,29 +111,53 @@ class HealthBarsEngine {
             return 1
         }
     }
-    cycleNumberMode() {
-        SetIni(HealthBarsEngine.NUMBER_MODES[Mod(this.numberMode, 3) + 1][1], this.section, "numberMode")
-        this.push()
+    numberShows(key) => Integer(Ini(this.section, key, 1))
+    setNumberShows(key, on) => (SetIni(on ? 1 : 0, this.section, key), this.push())
+    numberWho {
+        get {
+            bits := 0
+            for w in HealthBarsEngine.NUMBER_WHO
+                bits |= this.numberShows(w[1]) ? w[3] : 0
+            return bits
+        }
     }
-    numberModeLabel => HealthBarsEngine.NUMBER_MODES[this.numberMode][2]
-    mana => Integer(Ini(this.section, "mana", 0))
-    setMana(on) {
-        SetIni(on ? 1 : 0, this.section, "mana")
-        this.push()
+    numberColour {                      ; one of NUMBER_COLOURS (the old White: Dynamic)
+        get {
+            v := Ini(this.section, "numberColour", "health")
+            for c in HealthBarsEngine.NUMBER_COLOURS
+                if c[1] = v
+                    return v
+            return "health"
+        }
     }
+    setNumberColour(v) => (SetIni(v, this.section, "numberColour"), this.push())
+    numberCustom => Ini(this.section, "numberCustom", "FFD700")
+    setNumberCustom(rgb) => (SetIni(rgb, this.section, "numberCustom"), this.push())
+    ; mana bars: always on, no option (the user, 2026-11-01; [HealthBars] mana isn't read any more)
+    mana => 1
+    ; their colour (WFE's "Mana Bar:" colour; a user's ask, 2026-11-04): RRGGBB, the game module's own blue by default
+    static MANA_COLOUR := "2060FF"
+    manaColour => Ini(this.section, "manaColour", HealthBarsEngine.MANA_COLOUR)
+    setManaColour(rgb) => (SetIni(rgb, this.section, "manaColour"), this.push())
     manaHeight => this.size("manaHeight")
-    portrait => Integer(Ini(this.section, "portrait", 0))
-    setPortrait(on) {
-        SetIni(on ? 1 : 0, this.section, "portrait")
-        this.push()
-    }
-    portraitPercent => Integer(Ini(this.section, "portraitPercent", 0))
-    togglePortraitPercent() {
-        SetIni(this.portraitPercent ? 0 : 1, this.section, "portraitPercent")
-        this.push()
-    }
-    portraitPercentLabel => this.portraitPercent ? "Percent: on" : "Percent: off"
     static Fmt(v) => "×" RTrim(RTrim(Format("{:.2f}", v), "0"), ".")
+    ; Reset to default: the whole card (every [HealthBars] key), the sizes, or the bars' colours
+    reset(part := "all") {
+        global iniFile
+        if part = "all" {
+            try IniDelete(iniFile, this.section)
+        } else {
+            for k in part = "sizes" ? ["height", "width", "manaHeight", "manaWidth"] : this.colourKeys()
+                try IniDelete(iniFile, this.section, k)
+        }
+        this.push()
+    }
+    colourKeys() {
+        keys := ["colourMode"]
+        for o in HealthBarsEngine.OWNERS
+            keys.Push(o[1], o[1] "Own")
+        return keys
+    }
 
     ; the wanted sizes to the module in the running game (once a second, and on changes)
     push() {
@@ -151,13 +174,24 @@ class HealthBarsEngine {
         NumPut("uint", this.colours && this.gm.enabled ? 1 : 0, v, Shm.hcOn)   ; last
         if NumGet(v, Shm.layout, "uint") < 11
             return
-        NumPut("uint", this.numberMode - 1, v, Shm.hnMode), NumPut("float", this.manaHeight, v, Shm.mbHeight)
+        NumPut("uint", HealthBarsEngine.NUMBER_MODES[this.numberMode][3], v, Shm.hnMode), NumPut("float", this.manaHeight, v, Shm.mbHeight)
         NumPut("uint", this.numbers && this.gm.enabled ? 1 : 0, v, Shm.hnOn)
         NumPut("uint", this.mana && this.gm.enabled ? 1 : 0, v, Shm.mbOn)
-        NumPut("uint", this.portraitPercent, v, Shm.prMode)
-        NumPut("uint", this.portrait && this.gm.enabled ? 1 : 0, v, Shm.prOn)     ; on its own since 2026-10-30 (was with Detailed tooltips)
+        NumPut("uint", 0, v, Shm.prMode), NumPut("uint", 0, v, Shm.prOn)     ; the portrait's regen: taken out (2026-11-01)
         if NumGet(v, Shm.layout, "uint") >= 12
             NumPut("float", this.size("manaWidth"), v, Shm.mbWidth)
+        if NumGet(v, Shm.layout, "uint") >= 43 {
+            ci := 1
+            for c in HealthBarsEngine.NUMBER_COLOURS
+                ci := c[1] = this.numberColour ? c[3] : ci
+            ; (none ticked: still a bit, so it isn't read as the older companion's 0 = all)
+            NumPut("uint", (w := this.numberWho) ? w : 0x80000000, v, Shm.hnWho), NumPut("uint", ci, v, Shm.hnColour)
+            NumPut("uint", Integer("0x" this.numberCustom), v, Shm.hnCustom)
+        }
+        if NumGet(v, Shm.layout, "uint") >= 50
+            NumPut("uint", 0xFF000000 | Integer("0x" this.manaColour), v, Shm.mbColour)
+        if NumGet(v, Shm.layout, "uint") >= 53                  ; the numbers' size (a user's ask, 2026-11-29)
+            NumPut("float", this.size("numberSize"), v, Shm.hnSize)
     }
     ; the status line of a frame feature: its state at stateOff; what(view) says what's on
     frameStatus(on, stateOff, what) {
@@ -175,19 +209,6 @@ class HealthBarsEngine {
         v := this.gm.live(), st := NumGet(v, stateOff, "uint")
         return NumGet(v, Shm.stState, "uint") = 2 ? "On · the game has no Storm.dll loaded: the module can't add frames"
             : st = 1 ? "On · " what(v) : st = 3 ? "On · refused by the module's checks (see the log)" : "On · waiting for a game"
-    }
-    portraitStatus() {
-        if !this.portrait
-            return "Off"
-        if !this.gm.enabled
-            return "On · needs the game module (top of this page)"
-        s := this.gm.state()
-        if !WinExist(WarcraftIII) || !s.loaded
-            return "On · starts with a 1.28f game"
-        if s.layout < 11
-            return "On · the game has an older module loaded: restart the game"
-        st := NumGet(this.gm.live(), Shm.prState, "uint")
-        return st = 1 ? "On · regen next to the portrait's HP and mana" : st = 3 ? "On · refused by the module's checks (see the log)" : "On · waiting for a game"
     }
     numberStatus() => this.frameStatus(this.numbers, Shm.hnState, (v) => "numbers over the health bars (" NumGet(v, Shm.hnCount, "uint") " now)")
     manaStatus() => this.frameStatus(this.mana, Shm.mbState, (v) => "mana bars under the health bars (" NumGet(v, Shm.mbCount, "uint") " now)")

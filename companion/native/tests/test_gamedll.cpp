@@ -126,6 +126,24 @@ int main() {
         bad += !LatencyPatchable(g_base + l);
     CHECK(!bad, "the 3 latency getters are patchable");
     CHECK(g_base[RVA_FPS_BYTE] == 0xE0, "the FPS limiter byte is the game's (%02X)", g_base[RVA_FPS_BYTE]);
+    // vsync off: the present setup, its 3 callers (2 wrapped), the interval it leaves 0, the renderer, its reset flag and reset calls
+    n = FindCallSites(g_base + RVA_PP_SETUP, sites, 8);
+    CHECK(FnStart(RVA_PP_SETUP) && FnStart(RVA_DEV_RELEASE) && FnStart(RVA_DEV_RESTORE) && n == 3 && sites[0] - g_base == PP_SITES[0] && sites[1] - g_base == PP_SITES[1]
+          && sites[2] - g_base == 0x1760ba && g_base[PP_SITES[0]] == 0xE8 && g_base[PP_SITES[1]] == 0xE8,
+          "the present setup +%06lX: called at +17249F (CreateDevice), +1729A6 (Reset), +1760BA (%d found)", RVA_PP_SETUP, n);
+    CHECK(!memcmp(g_base + 0x172725, "\x6A\x38\x6A\x00\x56", 5) && !memcmp(g_base + 0x1727d5, "\xC7\x46\x34\x00\x00\x00\x00", 7) && !memcmp(g_base + 0x1727ea, "\xC2\x04\x00", 3),
+          "it clears the 0x38 bytes and leaves PresentationInterval [+0x34] 0 (vsync), ret 4");
+    CHECK(!memcmp(g_base + 0x1729ab, "\x8B\x86\xA0\x05\x00\x00", 6) && !memcmp(g_base + 0x1729b8, "\xFF\x52\x40", 3) && !memcmp(g_base + 0x172997, "\x6A\x00\x8B\xCE\xE8", 5)
+          && SiteTarget(g_base + 0x17299b) == g_base + RVA_DEV_RELEASE && SiteTarget(g_base + 0x1729c3) == g_base + RVA_DEV_RESTORE,
+          "the game's own reset: +172600(0), the setup, [renderer+0x5A0]->Reset (vt+0x40), +1754A0");
+    CHECK(*(DWORD *)(g_base + 0x165d03) == (DWORD)(g_base + RVA_RENDERER) && Rtti(RVA_RENDERER_VT, "") && *(DWORD *)(g_base + RVA_RENDERER_VT + 0x38) == (DWORD)(g_base + 0x1728c0)
+          && !memcmp(g_base + 0x16c7c5, "\xC7\x86\x3C\x07\x00\x00\x01\x00\x00\x00", 10) && !memcmp(g_base + 0x17291c, "\x39\xBE\x3C\x07\x00\x00", 6)
+          && !memcmp(g_base + 0x169880, "\x8B\x81\xAC\x00\x00\x00\x83\xF8\x02", 9),
+          "the renderer [+D1ACA8] (vtable +A7DCAC, its device check +0x38 = +1728C0), its reset flag [+0x73C], windowed [+0xAC] 2 / 3");
+    // the frame rate text (/fps) is the resource bar's font string [bar+0x148], from its update (vtable +0x34)
+    CHECK(Rtti(0xab20d4, "CResourceBar") && *(DWORD *)(g_base + 0xab20d4 + 0x34) == (DWORD)(g_base + 0x3f61c0) && !memcmp(g_base + 0x402475, "\x8B\x8B\x48\x01\x00\x00", 6)
+          && *(DWORD *)(g_base + 0x402469) == (DWORD)(g_base + 0xab2280) && !strcmp((const char *)g_base + 0xab2280, " FPS: %-4.1f"),
+          "the frame rate text: ' FPS: %%-4.1f' into the resource bar's [+0x148]");
 
     // the widescreen UI's portrait text: the FontHeights lookup, and the font string fields it reads
     const char *fh = *(const char **)(g_base + RVA_FONT_HEIGHTS_NAME);
@@ -235,7 +253,7 @@ int main() {
     CHECK(!memcmp(g_base + 0x13b943, "\x83\xBF\x94\x00\x00\x00\x00\x74", 8) && !memcmp(g_base + 0x13b97f, "\xC7\x87\x94\x00\x00\x00\x00\x00\x00\x00", 10)
           && !memcmp(g_base + 0x11c6d3, "\x8B\x87\xB0\x00\x00\x00\xA8\x01\x75", 9) && SiteTarget(g_base + 0x12582f) == g_base + 0x11c6d0 && g_base[0x12582f] == 0xE9,
           "Hide the UI's still-hidden test: a simple frame's hide returns on [+0x94] 0, a CFrame's on [+0xB0] bit 1 (the time of day's too)");
-    // the damage meter's feed: CUnit's vtable +0x120 is +6CF530 (thiscall, ret 0x10), which writes what was dealt to *[ebp+8]
+    // the damage feed: CUnit's vtable +0x120 is +6CF530 (thiscall, ret 0x10), which writes what was dealt to *[ebp+8]
     // (its invulnerable exit: 0 there, +6CF548..+6CF553); UnitDamageTarget +24AE80 makes the record with +6D6F80 (source
     // [+0] = its 3rd argument, the amount [+0x10] = *1st) and calls vt+0x120 with (&dealt, &record, 0, 0)
     CHECK(Rtti(RVA_UNIT_VT, "CUnit") && *(DWORD *)(g_base + RVA_UNIT_VT + UNIT_DAMAGE_SLOT) == (DWORD)(g_base + RVA_UNIT_DAMAGE)
@@ -244,7 +262,7 @@ int main() {
           && SiteTarget(g_base + 0x24aeef) == g_base + 0x6d6f80 && !memcmp(g_base + 0x6d6f91, "\x8B\x45\x10\x89\x01", 5) && !memcmp(g_base + 0x6d6f83, "\x8B\x45\x08\x8B\x00\x89\x41\x10", 8)
           && !memcmp(g_base + 0x24af01, "\x8D\x4D\xFC\x51\x8B\xCE\xFF\x92\x20\x01\x00\x00", 12),
           "the damage feed: CUnit's +0x120 is +6CF530 (ret 0x10, *dealt written), the record's source [+0] and amount [+0x10]");
-    // the damage meter's causes: CTimerWar3's event entry (vtable +A8EFB4 slot +0xC, its only pointer) is +2727E0: 0x80204 (the
+    // the damage feed's causes: CTimerWar3's event entry (vtable +A8EFB4 slot +0xC, its only pointer) is +2727E0: 0x80204 (the
     // expiry its agent timer posts, +27C19D) and 0x80272 both run +272860, which fires the timer's trigger [+0x40] (+22ABF0);
     // GetSpellAbilityId reads the trigger context's slot 6 (+235FC0 -> +2BB780: [ctx + 16 * slot + 0x98] entries at [+0x9C], the
     // last one), the context [state+0x1C] (+2135F0)
@@ -535,6 +553,31 @@ int main() {
           && Rtti(RVA_CHAT_PANEL_VT, "CBattleNetChatPanel") & Rtti(RVA_JOIN_PANEL_VT, "CBattleNetCustomJoinPanel") & Rtti(RVA_LISTBOX_WAR3_VT, "CListBoxWar3")
           && CHAT_CUSTOM_BUTTON == 0x2e0 && JOIN_NAME == 0x204 && JOIN_LIST == 0x208 && JOIN_LOAD_BUTTON == 0x214 && LIST_SELECTED == 0x1f4,
           "the chat panel's Custom Game (command 3), the custom games' name box / list / Join (command 4, by name: the selected game, else the typed name); +0x214 ends up as Load (command 3)");
+    // layout 52, the chat / messages hidden: the game UI's init (+39C655) keeps "WorldFrameUnitMessage" at +0x3E8 and
+    // "WorldFrameChatMessage" at +0x3EC (each stored, then set up with its name); CSimpleMessageFrame's vt+0x64 / +0x68 are the
+    // simple frame hide (+13B940: nothing when [+0x94] is 0) and show (+13C390)
+    CHECK(!memcmp(g_base + 0x39c93c, "\x89\x87\xE8\x03\x00\x00", 6) && *(DWORD *)(g_base + 0x39c943) == (DWORD)(g_base + 0xaaa920) && !strcmp((const char *)(g_base + 0xaaa920), "WorldFrameUnitMessage")
+          && !memcmp(g_base + 0x39ca4b, "\x89\x87\xEC\x03\x00\x00", 6) && *(DWORD *)(g_base + 0x39ca52) == (DWORD)(g_base + 0xaaa938) && !strcmp((const char *)(g_base + 0xaaa938), "WorldFrameChatMessage")
+          && UI_MESSAGES == 0x3e8 && UI_CHAT == 0x3ec && Rtti(RVA_MSG_FRAME_VT, "CSimpleMessageFrame")
+          && *(DWORD *)(g_base + RVA_MSG_FRAME_VT + 0x64) == (DWORD)(g_base + RVA_SIMPLE_HIDE) && *(DWORD *)(g_base + RVA_MSG_FRAME_VT + 0x68) == (DWORD)(g_base + RVA_SIMPLE_SHOW)
+          && !memcmp(g_base + RVA_SIMPLE_HIDE + 3, "\x83\xBF\x94\x00\x00\x00\x00", 7),
+          "the chat / messages hidden: [ui+0x3E8] the unit messages, [ui+0x3EC] the chat, CSimpleMessageFrames hidden / shown with vt+0x64 / +0x68 (+13B940 / +13C390)");
+    // layout 51, into the lobby: the glue's show-screen +337240 (fastcall(index, force)) takes the glue from +3112A0, keeps the
+    // screen up in [glue+0x180] and makes it by its name [+CB3128 + 12 * index]: 11 "GameChatroom" (the lobby), 15 / 16 the
+    // Battle.net screens; the game's message box +2EEDC0 keeps its CDialogWar3 at +D316FC ("DialogWar3"), the dialog's kind at
+    // [+0x170] (+2EC9A0; kind 2 the question picture), its "DialogText" at +0x18C and "DialogButtonOK" at +0x194 (its init
+    // +2E0094..), a CTextFrame's text at +0x1E8 (+12C500)
+    auto str = [](DWORD at) { return *(const char **)(g_base + at); };
+    CHECK(!memcmp(g_base + 0x337258, "\x8B\xD9", 2) && SiteTarget(g_base + 0x33725a) == g_base + RVA_GLUE && !memcmp(g_base + 0x337265, "\x39\x9F\x80\x01\x00\x00", 6)
+          && !memcmp(g_base + 0x3372e1, "\x89\x9F\x80\x01\x00\x00", 6) && !memcmp(g_base + 0x3372ea, "\x8B\x0C\xB5", 3) && *(DWORD *)(g_base + 0x3372ed) == (DWORD)(g_base + 0xcb3128)
+          && !strcmp(str(0xcb3128 + 12 * SCREEN_LOBBY), "GameChatroom") && !strcmp(str(0xcb3128 + 12 * 15), "BattleNetMainFrame") && !strcmp(str(0xcb3128 + 12 * 16), "BattleNetChatroom")
+          && Rtti(RVA_GLUE_VT, "CGlueMgr") && *(DWORD *)(g_base + 0x2f7db7) == (DWORD)(g_base + RVA_GLUE_VT) && GLUE_SCREEN == 0x180 && SCREEN_SWAPPING == 0x11
+          && g_base[0x2eedd1] == 0xA1 && *(DWORD *)(g_base + 0x2eedd2) == (DWORD)(g_base + DATA_DIALOG) && g_base[0x2eede7] == 0xB9 && !strcmp(str(0x2eede8), "DialogWar3")
+          && Rtti(RVA_DIALOG_VT, "CDialogWar3") && !memcmp(g_base + 0x2ec9aa, "\x39\xB7\x70\x01\x00\x00", 6) && !memcmp(g_base + 0x2eca0f, "\x89\xB7\x70\x01\x00\x00", 6)
+          && strstr(str(0xa935a8 + 4 * DIALOG_QUESTION), "question") && DIALOG_KIND == 0x170
+          && !strcmp(str(0x2e0095), "DialogText") && !memcmp(g_base + 0x2e00a0, "\x89\x86\x8C\x01\x00\x00", 6) && !strcmp(str(0x2e00b9), "DialogButtonOK") && !memcmp(g_base + 0x2e00c4, "\x89\x86\x94\x01\x00\x00", 6)
+          && Rtti(RVA_TEXT_FRAME_VT, "CTextFrame") && !memcmp(g_base + 0x12c560, "\x89\x86\xE8\x01\x00\x00", 6),
+          "into the lobby: the screen up is [glue+0x180] (11 the lobby, 'GameChatroom'); the game's message is the CDialogWar3 at +D316FC: kind +0x170, text +0x18C (+0x1E8), OK +0x194");
     // our sweep's tint: a texture's vt+0x24 (+141D00) multiplies its alpha +0x68 by its frame's [+0x88] into +0x6C and takes its
     // colour from +0x69 / +0x6A / +0x6B (white: none)
     CHECK(*(DWORD *)(g_base + SWEEP_TEXTURE_VT + 0x24) == (DWORD)(g_base + 0x141d00) && !memcmp(g_base + 0x141d0c, "\x0F\xB6\xB0\x88\x00\x00\x00", 7)

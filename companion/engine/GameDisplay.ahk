@@ -6,7 +6,9 @@
 ;  wide window, you see more of it (the camera's projection is narrowed by
 ;  the window's shape; the 2D UI stays the game's 4:3 one). FPS unlock: the game's frame limiter is
 ;  switched off and its frame limit setting raised to the limit here (64 at
-;  least); turning it off puts both back.
+;  least), and vsync off (WFE's ISVSYNC off: the game always presented at the
+;  vertical blank, held to the refresh rate with a frame of input lag; its
+;  device is reset for it); turning it off puts them back.
 ;  Both off by default (ini [Display] widescreen, fps, fpsLimit).
 ;  Also, on the same path: the lobby latency of games you host (WC3 page >
 ;  Hosting; WFE's [DELAY]): the game's LAN, single player and Battle.net
@@ -166,6 +168,36 @@ class GameDisplayEngine {
             : st = 2 ? "On · waits for a game in a wide window (4:3 is left as it is)"
             : st = 3 ? "On · refused by the module's checks (see the log)" : "On · waiting for the game"
     }
+    ; WFE's Slim Cursor: layout 46, ini [Display] slimCursor (the Widescreen card)
+    slimCursor => Integer(Ini(this.section, "slimCursor", 0))
+    setSlimCursor(on) {
+        SetIni(on ? 1 : 0, this.section, "slimCursor")
+        this.push()
+    }
+    slimCursorStatus() {
+        if !this.slimCursor
+            return "Off"
+        if (w := this.moduleWait(46)) != ""
+            return w
+        st := NumGet(this.gm.live(), Shm.csrState, "uint")
+        return st = 1 ? "On · the cursor isn't stretched" : st = 2 ? "On · waits for a wide window (4:3 is left as it is)"
+            : st = 3 ? "On · refused by the module's checks (see the log)" : "On · waiting for the game"
+    }
+    ; the inventory cover off (WFE's [INTERFACE] ISINVENTORYCOVER unticked): layout 46, ini [Display]
+    ; coverOff (the Hide the UI card's Options, whatever its switch is)
+    coverOff => Integer(Ini(this.section, "coverOff", 0))
+    setCoverOff(on) {
+        SetIni(on ? 1 : 0, this.section, "coverOff")
+        this.push()
+    }
+    coverStatus() {
+        if !this.coverOff
+            return ""
+        if (w := this.moduleWait(46)) != ""
+            return "the inventory cover " StrReplace(w, "On · ")
+        st := NumGet(this.gm.live(), Shm.icState, "uint")
+        return st = 1 ? "the inventory cover removed" : st = 3 ? "the inventory cover refused (see the log)" : "the inventory cover: waiting for a game"
+    }
     ; fast menus (WFE's Fast Menu): layout 16, ini [Display] fastMenu
     fastMenu => Integer(Ini(this.section, "fastMenu", 0))
     setFastMenu(on) {
@@ -173,13 +205,46 @@ class GameDisplayEngine {
         this.push()
     }
     fastMenuStatus() {
+        fr := this.toFront ? " · brings the game to the front when one starts" : ""
         if !this.fastMenu
-            return "Off"
+            return "Off" fr
         if (w := this.moduleWait(16)) != ""
             return w
         st := NumGet(this.gm.live(), Shm.fmState, "uint")
-        return st = 1 ? "On · the menus switch at once"
+        return st = 1 ? "On · the menus switch at once" fr
             : st = 3 ? "On · refused by the module's checks (see the log)" : "On · waiting for the game"
+    }
+    ; WFE's Loading Notification: when a game starts (the module sees the game UI appear) while Warcraft III
+    ; is in the background or minimised, it's brought to the front. Ini [Display] toFront, off by default;
+    ; the Fast Menu card's Options, on its own. Checked once a second (push's timer)
+    toFront => Integer(Ini(this.section, "toFront", 0))
+    setToFront(on) => SetIni(on ? 1 : 0, this.section, "toFront")
+    frontFn := (*) => GameDisplayEngine.BringToFront()  ; (the checks swap it: no window is activated there. A lambda:
+                                                        ; the bare static method, called as f(), had no 'this' and threw)
+    static BringToFront(*) {
+        try {
+            if WinGetMinMax(WarcraftIII) = -1
+                WinRestore(WarcraftIII)
+            WinActivate(WarcraftIII)
+        }
+    }
+    ; (a start: the game UI after at least 5 s without it, so a moment's odd read in a game never counts; nothing
+    ; at the companion's own start, mid-game)
+    frontWatch() {
+        static was := -1, outSince := 0
+        if this.HasProp("frontReset")                                   ; (the checks: start over)
+            was := -1, outSince := 0, this.DeleteProp("frontReset")
+        v := this.gm.enabled ? this.gm.live() : 0
+        now := v && NumGet(v, Shm.qcState, "uint") = 1                 ; 1: the game UI is there (a game)
+        if !now && was != 0
+            outSince := A_TickCount
+        started := was = 0 && now && A_TickCount - outSince >= 5000
+        was := now ? 1 : 0
+        if !started || !this.toFront || !WinExist(WarcraftIII) || WinActive(WarcraftIII)
+            return false
+        (f := this.frontFn)()
+        DebugLog("bring to front: a game started with Warcraft III in the background")
+        return true
     }
     ; the name tip over the unit under the mouse hidden (WFE's Hero Overhead Tip off): layout 26, ini [Display] unitNames
     unitNames => Integer(Ini(this.section, "unitNames", 0))
@@ -199,18 +264,16 @@ class GameDisplayEngine {
     ; detailed tooltips (the info panel's damage / armor icons): layout 15, ini [Display] tooltips
     tooltips => Integer(Ini(this.section, "tooltips", 0))
     setTooltips(on) {
-        global healthBars
         SetIni(on ? 1 : 0, this.section, "tooltips")
-        this.push(), healthBars.push()          ; its portrait regen option goes with it
+        this.push()
     }
     tooltipsStatus() {
         if !this.tooltips
             return "Off"
         if (w := this.moduleWait(15)) != ""
             return w
-        global healthBars
-        st := NumGet(this.gm.live(), Shm.ttState, "uint"), pr := healthBars.portrait ? " · portrait regen" : ""
-        return st = 1 ? "On · hover the damage or armor icon" pr
+        st := NumGet(this.gm.live(), Shm.ttState, "uint")
+        return st = 1 ? "On · hover the damage or armor icon"
             : st = 3 ? "On · refused by the module's checks (see the log)" : "On · waiting for the game"
     }
     setHideUi(on) {
@@ -231,12 +294,13 @@ class GameDisplayEngine {
         if (w := this.moduleWait(23)) != ""
             return w
         st := NumGet(this.gm.live(), Shm.bbState, "uint"), k := RTrim(RTrim(Format("{:.2f}", this.buffBarScale), "0"), ".")
-        return st = 1 ? "On · x" k (this.wideUi ? " (in the widescreen UI's layout)" : "")
+        return st = 1 ? "On · x" k (this.wideUi ? " (with Wide UI)" : "")
             : st = 3 ? "On · refused by the module's checks (see the log)" : "On · waiting for the game"
     }
 
     ; the switches to the module in the running game (once a second, and on changes)
     push() {
+        this.frontWatch()
         if !(v := this.gm.live()) || NumGet(v, Shm.layout, "uint") < 7
             return
         NumPut("uint", this.fpsLimit, v, Shm.fpsLimit)
@@ -265,6 +329,10 @@ class GameDisplayEngine {
             NumPut("uint", this.unitNames && this.gm.enabled ? 1 : 0, v, Shm.utOn)
         if NumGet(v, Shm.layout, "uint") >= 35          ; the raise without the Widescreen UI too (with it, ulOn bit 2)
             NumPut("uint", this.buffBarUp && this.gm.enabled ? 1 : 0, v, Shm.bbUp)
+        if NumGet(v, Shm.layout, "uint") >= 46 {
+            NumPut("uint", this.slimCursor && this.gm.enabled ? 1 : 0, v, Shm.csrOn)
+            NumPut("uint", this.coverOff && this.gm.enabled ? 1 : 0, v, Shm.icOn)
+        }
     }
 
     ; the common part of both status lines ("" = the module is there to ask)
@@ -290,17 +358,20 @@ class GameDisplayEngine {
             : st = 4 ? "On · another widescreen mod (e.g. RenderEdge's mix file) already does it: left to it"
             : st = 3 ? "On · refused by the module's checks (see the log)" : "On · waiting for the game"
     }
+    ; the card's line: the switch's parts, and the inventory cover (on its own, whatever the switch is)
     hideStatus() {
+        cv := this.coverStatus()
         if !this.hideUi
-            return "Off"
+            return cv = "" ? "Off" : "Off · " cv
         if (w := this.moduleWait(10)) != ""
             return w
         st := NumGet(this.gm.live(), Shm.uiState, "uint"), names := []
         for i, n in GameDisplayEngine.PARTS
             if st & (1 << (i - 1))
                 names.Push(StrLower(n))
-        return st & 0x80000000 ? "On · a part was refused by the module's checks (see the log)"
+        s := st & 0x80000000 ? "On · a part was refused by the module's checks (see the log)"
             : names.Length ? "On · hidden: " Join(", ", names*) : "On · waiting for a game"
+        return cv = "" ? s : s " · " cv
     }
     latencyStatus() {
         if !this.latency

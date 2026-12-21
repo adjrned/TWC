@@ -45,12 +45,25 @@ class GameModuleEngine {
     }
     ; the module to load: a local build (twc-game-local.dll, native\build.bat makes it into private\native, not in
     ; this repo) over the shipped one; native\twc-game-local.dll (where it was first) still counts
+    ; Only while it's at least as new as the shipped one (the user's report, 2026-11-29: a local build of Nov 4
+    ; kept loading after the updates, layout 50 under a 1.4.0-beta.4 companion, so nothing since ran): an older
+    ; one is passed over for the shipped module, said once (localStale: its path) so it can be built again.
+    localStale := ""
     dllFile {
         get {
+            shipped := this.dir "\twc-game.dll"
             for f in [this.dir "\..\private\native\twc-game-local.dll", this.dir "\twc-game-local.dll"]
-                if FileExist(f)
-                    return f
-            return this.dir "\twc-game.dll"
+                if FileExist(f) {
+                    if GameModuleEngine.FileStamp(f) >= GameModuleEngine.FileStamp(shipped)
+                        return (this.localStale := "", f)
+                    if this.localStale != f {
+                        this.localStale := f
+                        DebugLog("game module: the local build " f " is older than the shipped twc-game.dll: the shipped one is used (build it again: native\build.bat)")
+                        try Toast("Your local game module build is older than the shipped one: using the shipped one. Run native\build.bat to rebuild it.", "", 8000)
+                    }
+                    return shipped
+                }
+            return shipped
         }
     }
     ; the copy of twc-game.dll the game loads (made if missing; other copies not in use go).
@@ -71,10 +84,29 @@ class GameModuleEngine {
         return copy
     }
 
+    ; Is the game in this window 1.28? Its Game.dll's file version (or the exe's, without one) must be 1.28.x:
+    ; anything else, Reforged above all, is never injected (the user, 2026-10-31: "make sure none of this ever
+    ; interacts with Reforged"; besides the folder check, the injector's 32-bit one and the module's own build check)
+    static Is128(hwnd) {
+        static seen := Map()
+        if seen.Has(hwnd)
+            return seen[hwnd]
+        ver := ""
+        try {
+            SplitPath(path := WinGetProcessPath(hwnd), , &dir)
+            ver := FileGetVersion(FileExist(dir "\Game.dll") ? dir "\Game.dll" : path)
+        }
+        ok := InStr(ver, "1.28.") = 1
+        if !ok
+            DebugLog("game module: this game isn't 1.28 (version '" ver "'): never loaded into it")
+        seen[hwnd] := ok
+        return ok
+    }
+
     ; 1.28 game running and not loaded yet -> load it; a module that's older
     ; than native\twc-game.dll (layout 13 on) -> swap it (the timer calls this)
     check() {
-        if !this.enabled || !(hwnd := WinExist(WarcraftIII)) || !InStr(WC3WindowKey(), "classic")
+        if !this.enabled || !(hwnd := WinExist(WarcraftIII)) || !InStr(WC3WindowKey(), "classic") || !GameModuleEngine.Is128(hwnd)
             return
         pid := WinGetPID(hwnd)
         if this.swapping
@@ -223,7 +255,20 @@ class GameModuleEngine {
     ; it clicks at the cursor the moment the game waits for a target, or gives
     ; up at the deadline. Requests are numbered; the module answers the latest.
     quickcast => Integer(Ini(this.section, "quickcast", 1))
+    ; the quickcast keys' clicks so far (the module counts each), -1: no module
+    keyClicks() => (v := this.live()) && NumGet(v, Shm.layout, "uint") >= 28 ? NumGet(v, Shm.qkClicked, "uint") : -1
     setQuickcast(on) => SetIni(on ? 1 : 0, this.section, "quickcast")
+    ; In a game, as the module sees the game UI (layout 27, qcState): 1 yes, 0 no (menus, lobby), -1 can't say
+    ; (no module, an older one, its probe failed, the UI between games or unreadable: the screen decides then).
+    ; A user's report, 2026-12-02: remaps stopped now and then; on 1.28f "in a game" came from seeing the top
+    ; menu bar on the screen, which three misses in a row (the Widescreen UI's layout, Hide the UI, a bright map)
+    ; turned into "not in a game", every remap and quickcast key off until it was seen again.
+    inGameNow() {
+        if !this.enabled || !(v := this.live()) || NumGet(v, Shm.layout, "uint") < 27 || NumGet(v, Shm.status, "uint") != 1 || NumGet(v, Shm.probe, "uint") != 1
+            return -1
+        st := NumGet(v, Shm.qcState, "uint")
+        return st = 1 ? 1 : st = 0 ? 0 : -1
+    }
     ; on, loaded in this game, alive, and its probe passed
     qcReady() {
         if !this.enabled || !this.quickcast
@@ -236,15 +281,30 @@ class GameModuleEngine {
     ; key comes (KeyCast) and clicks at once if the game wants a target: the
     ; companion only sends the key. vks: the game key of each slot (12 card, row
     ; by row, then 6 inventory; 0 = not quickcast); on: 0 while chat is open etc.
-    pushKeys(vks, on) {
+    ; subVks: in a sub menu, the game key of each card slot (layout 45; an older module: none, its card keys)
+    pushKeys(vks, on, subVks := []) {
         if !(v := this.live()) || NumGet(v, Shm.layout, "uint") < 28
             return
         loop 20
             NumPut("uchar", A_Index <= vks.Length ? vks[A_Index] : 0, v, Shm.qkVk + A_Index - 1)
+        if NumGet(v, Shm.layout, "uint") >= 45
+            loop 12
+                NumPut("uchar", A_Index <= subVks.Length ? subVks[A_Index] : 0, v, Shm.qkSubVk + A_Index - 1)
         NumPut("uint", on ? 1 : 0, v, Shm.qkOn)
     }
     ; the module is handling the keys (qcReady too: alive, checked)
-    keyCastReady() => this.qcReady() && (v := this.live()) && NumGet(v, Shm.layout, "uint") >= 28 && NumGet(v, Shm.qkState, "uint") = 1
+    ; the game's chat box (layout 48): 1 closed, 2 open; 0 = can't say (no module, an older one, one that
+    ; stopped beating, no game UI)
+    chatState() => this.uiState(48, Shm.chatState)
+    ; a map's dialog on screen (layout 49: the teleport menu...): 1 none, 2 one shown; 0 = can't say
+    dialogState() => this.uiState(49, Shm.dialogState)
+    uiState(layout, field) {
+        if !(v := this.live()) || NumGet(v, Shm.layout, "uint") < layout || NumGet(v, Shm.status, "uint") != 1
+            || (A_TickCount - NumGet(v, Shm.heartbeat, "uint")) & 0xFFFFFFFF > 2000
+            return 0
+        return NumGet(v, field, "uint")
+    }
+    keyCastReady() =>this.qcReady() && (v := this.live()) && NumGet(v, Shm.layout, "uint") >= 28 && NumGet(v, Shm.qkState, "uint") = 1
     ; why qcReady is false ("" when it's true), for the log and the Module check
     qcWhyNot() {
         if !this.enabled
@@ -411,8 +471,8 @@ class GameModuleEngine {
             out.lines.Push(StrGet(v + Shm.mtText + 128 * Mod(seq - Min(seq - since, 8) + A_Index - 1, 8), 127, "UTF-8"))
         return out
     }
-    ; the switch (layout 29), on while anyone wants the hits (the meter, the boss timers: who); false: no module, or an older one
-    damageWanted(on, who := "meter") {
+    ; the switch (layout 29), on while anyone wants the hits (who: the boss timers, or any other reader); false: no module, or an older one
+    damageWanted(on, who := "feed") {
         static wants := Map()
         wants[who] := on
         any := false

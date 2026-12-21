@@ -137,17 +137,65 @@ Join(sep, params*) {
 ; A chat line in Warcraft III: open chat, the text, Enter. With [Chat] paste
 ; on (Macros page), the text is pasted (Ctrl+V) instead of typed: faster for
 ; long lines, any characters; the clipboard is put back after.
+; Keys go to the window in front, so each step first checks it's still the game
+; (ChatGuard): a popup or an Alt+Tab mid-load got the -load codes, and the Enter
+; sent them there (pasted too: Enter, Ctrl+V, Enter). On 1.28f the game's chat box
+; must be closed before the line's Enter (ChatWaitClosed): open, the Enter would
+; send what's in it and the line would go in as hotkeys. Callers catch ChatStopped.
 wc3Chat(text) {
+    ChatGuard()
     if InStr(WC3WindowKey(), "reforged")
         return wc3ChatReforged(text)
+    ChatWaitClosed()
+    ChatSendHold()
     if ChatPasteOn() {
         SendInput("{Enter}"), Sleep(40)
+        ChatGuard()
         ChatInsert(text)
+        ChatGuard()
         return SendInput("{Enter}")
     }
     SendInput("{Enter}" RegExReplace(text, "[\^!+#{}]", "{$0}") "{Enter}")
 }
 ChatPasteOn() => Integer(Ini("Chat", "paste", 0))
+class ChatStopped extends Error {
+}
+class WC3FocusLost extends ChatStopped {
+}
+ChatGuard() {
+    if !WinActive(WarcraftIII)
+        throw WC3FocusLost("Warcraft III lost focus")
+}
+; 1.28f with the game module (its chat box state): wait up to maxMs for the chat box to close (the
+; game reading the line before, or -l's own Enter); still open: stop. No module: nothing to wait for
+ChatWaitClosed(maxMs := 1000) {
+    global gameModule
+    if !IsSet(gameModule) || !gameModule
+        return
+    t := A_TickCount
+    while gameModule.chatState() = 2 {
+        if A_TickCount - t > maxMs
+            throw ChatStopped("the chat box stayed open in Warcraft III")
+        Sleep(15)
+    }
+}
+; The game module's quickcast keys are off while the companion types a chat
+; line: 1.28 opens its chat box a frame after the Enter, so the line's first
+; quickcast key reached the module before it, which pressed the ability and
+; kept the letter from the chat ("-lod", "-onvert": a user's report,
+; 2026-11-01). On again 400 ms after the last line (the game has read it all).
+global gChatSending := false
+ChatSendHold() {
+    global gChatSending, remap
+    gChatSending := true
+    SetTimer(ChatSendRelease, -400)
+    try remap.pushKeys()
+}
+ChatSendRelease() {
+    global gChatSending, remap
+    gChatSending := false
+    try remap.pushKeys()
+}
 ; the text into the open chat box: pasted (keeping the clipboard), or typed.
 ; The clipboard is put back 500 ms after the last paste, not right away: the
 ; game reads it when it gets to the Ctrl+V, which can be frames later (a busy
@@ -193,11 +241,13 @@ wc3ChatReforged(text) {
         Sleep(10)
     opened := A_TickCount - t
     Sleep(g ? 30 : 200)                     ; let its text field take focus (no box known: just wait)
+    ChatGuard()
     ChatInsert(text)
     Sleep(30)
     global debugGui
     if IsSet(debugGui) && debugGui          ; tray Debug on: keep what the box shows (chat-*.bmp)
         try ChatBoxSnapshot(g)
+    ChatGuard()
     SendInput("{Enter}")
     t := A_TickCount
     while A_TickCount - t < 200 && g && chatBox.isOpen(g)
@@ -232,13 +282,15 @@ ChatBoxSnapshot(g) {
     f.RawWrite(bmp), f.Close()
 }
 
+; true once the game is in front (WinActivate alone doesn't wait for it, and Windows may refuse)
 FocusWarcraft() {
-    if WinExist(WarcraftIII) {
-        WinActivate(WarcraftIII)
-        return true
-    }
-    return false
+    if !WinExist(WarcraftIII)
+        return false
+    WinActivate(WarcraftIII)
+    return WinWaitActive(WarcraftIII, , 1) ? true : false
 }
+; the error for a FocusWarcraft() that failed
+FocusWarcraftError() => WinExist(WarcraftIII) ? "Couldn't bring Warcraft III to the front" : "Warcraft III not found"
 
 ; ============================================================================
 ;  RegisterHotkey - self-managing hotkey binding.
@@ -251,13 +303,15 @@ class RegisterHotkey {
     win := ""
     enable := false
     gated := true
+    opts := ""                  ; Hotkey()'s options (T2: a second thread while one runs)
 
-    __New(key := "", fn := "", win := "", enable := false, gated := true) {
+    __New(key := "", fn := "", win := "", enable := false, gated := true, opts := "") {
         this.key := key ? "*" . key : ""
         this.fn := fn
         this.win := win
         this.enable := enable
         this.gated := gated
+        this.opts := opts
         if key
             this.refresh()
     }
@@ -266,13 +320,13 @@ class RegisterHotkey {
         global toolEnabled
         if !this.key
             return
-        global chatting, inGame, qcCalibrating
-        live := toolEnabled && !(IsSet(chatting) && chatting) && (!IsSet(inGame) || inGame)
+        global chatting, inGame, qcCalibrating, inDialog
+        live := toolEnabled && !(IsSet(chatting) && chatting) && (!IsSet(inGame) || inGame) && !(IsSet(inDialog) && inDialog)
             && !(IsSet(qcCalibrating) && qcCalibrating)
         active := this.enable && (!this.gated || live)
         HotIfWinActive(this.win)
         cb := (*) => this.fn.Call()
-        try Hotkey(this.key, cb, active ? "On" : "Off")
+        try Hotkey(this.key, cb, (active ? "On" : "Off") (this.opts != "" ? " " this.opts : ""))
         HotIfWinActive()
     }
 }

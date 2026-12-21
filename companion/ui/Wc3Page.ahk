@@ -24,14 +24,16 @@
 ; ============================================================================
 
 global wc3Tab := "display", wc3TabBtns := Map(), wc3Cards := [], wc3ModuleBtn, wc3ModuleText, wc3Planned
-global wc3Ver := Ini("Wc3", "view", "128"), wc3VerBtns := Map(), wc3VerText, wc3ModuleRow := []
+; the page is 1.28f's only for now (the user, 2026-11-01: the 1.28f | Reforged switch is gone; the Reforged side's
+; cards and lines stay in the code, for when it comes back: Wc3Versions)
+global wc3Ver := "128", wc3ModuleRow := []
 global wc3PageNo := Map(), wc3PagerCtls := [], wc3PagerText       ; tab + version -> the page shown
 global wc3HoverCard := 0                                           ; the card under the cursor
 global WC3_COL_W := 335, WC3_CARD_H := 48, WC3_ROW := 54
 
 Wc3Tabs() => [["display", "Display"], ["timers", "Timers"], ["combat", "Combat"], ["hosting", "Hosting"]]
 ; the two versions: key, switch label
-Wc3Versions() => [["128", "1.28f"], ["reforged", "Reforged"]]
+Wc3Versions() => [["128", "1.28f"]]                ; (["reforged", "Reforged"] when its side comes back)
 Wc3VerBadge(ver) => ver = "128" ? "1.28f" : "Reforged"
 ; the running game's version ("128" / "reforged"), "" if none
 Wc3RunningVer() => (k := WC3WindowKey()) = "" ? "" : InStr(k, "reforged") = 1 ? "reforged" : "128"
@@ -39,7 +41,8 @@ Wc3RunningVer() => (k := WC3WindowKey()) = "" ? "" : InStr(k, "reforged") = 1 ? 
 Wc3OnVersion(f, ver) => f.badge = "Both" || f.badge = Wc3VerBadge(ver)
 ; its badge on the version in view: "1.28f", or "1.28f · WIP" for one still being worked on (wip: true) and
 ; for everything on the Reforged side (the user, 2026-10-31, readying the public beta: Reforged is experimental)
-Wc3BadgeText(f, ver) => f.badge ((f.HasProp("wip") && f.wip) || ver = "reforged" ? " · WIP" : "")
+; (with only 1.28f on the page, no "1.28f" on every card: only WIP shows)
+Wc3BadgeText(f, ver) => (f.HasProp("wip") && f.wip) || ver = "reforged" ? "WIP" : ""
 
 ; what each tab will hold later on each version (on the line at the bottom)
 Wc3PlannedText(tab, ver) {
@@ -60,6 +63,8 @@ Wc3PlannedText(tab, ver) {
 class Extensions {
     static onStart := []
     static wc3Features := []
+    static pinnedType := (*) => ""          ; a unit type the boss timers always time ("" none)
+    static updates := []                    ; updates of their own: { ready(), start(), apply() } (start / apply -> a restart wanted)
 }
 
 ; Every feature on the page. Keys: tab, title, badge ("1.28f" / "Reforged" /
@@ -73,118 +78,161 @@ Wc3Features() {
     if list
         return list
     list := [
-        ; Cooldowns and buff seconds in one card (the user's cleanup, 2026-10-30): a switch each, one look for both
-        { tab: "timers", title: "Timers in the game", badge: "1.28f",
-            desc: "Seconds left on abilities, items and buffs, on their buttons and buff icons.",
-            status: (*) => Wc3Both([[timersHud.cooldowns, "Cooldowns", (*) => timersHud.cooldownStatus()], [timersHud.buffs, "Buffs", (*) => timersHud.buffStatus()]]),
-            opts: (d) => (OptCheck(d, "Cooldowns on the command card and items", timersHud.cooldowns, (v) => timersHud.setCooldowns(v)),
-                OptCheck(d, "Buff seconds under the buff icons", timersHud.buffs, (v) => timersHud.setBuffs(v)),
-                OptDivider(d), OptHeader(d, "HOW THEY LOOK"),
-                OptSlider(d, "Size", (*) => timersHud.cdSize, (v) => (timersHud.setCdSize(v), timersHud.setBfSize(v)), 0.75, 1.5, 0.05, BarSizeText),
-                OptSlider(d, "Turns gold at", (*) => timersHud.cdGold, (v) => (timersHud.setCdGold(v), timersHud.setBfGold(v)), 0, 30, 1),
-                OptNote(d, "A warning: the number turns gold with this many seconds left or fewer (0: always white)."),
-                OptCheck(d, "Minutes as m:ss (1:35 rather than 95)", timersHud.cdMinutes, (v) => (timersHud.setMinutes("cdMinutes", v), timersHud.setMinutes("buffMinutes", v))),
-                OptCheck(d, "'Ready' in green for a moment when a cooldown is over", timersHud.cdReady, (v) => timersHud.setCdReady(v)),
-                OptCheck(d, "Our own cooldown sweep", timersHud.cdSweep, (v) => timersHud.setCdSweep(v)),
-                OptNote(d, "The game's clock redrawn as the plain dark sweep, without TWRPG's clock badge and timer."),
-                OptCheck(d, "Seconds on auras too", timersHud.bfAuras, (v) => timersHud.setBfAuras(v)),
-                OptNote(d, "Once you're out of an aura's range: the seconds before it wears off (in range it's kept up: no number).")) },
-        { tab: "timers", title: "Buff alerts", badge: "Both",
+        ; buff seconds and cooldowns, a card each, buffs first (the user, 2026-11-01); every note right under the
+        ; option it explains; "Turn Red" (red near the end: the module's warning colour, was gold; ini keys keep *Gold)
+        { tab: "timers", title: "Buff Timers", badge: "1.28f",
+            desc: "Seconds left on your buffs, under the buff icons.",
+            on: (*) => timersHud.buffs, set: (v) => timersHud.setBuffs(v), status: (*) => timersHud.buffStatus(),
+            reset: (*) => timersHud.resetLook("buffs"),
+            opts: (d) => (OptSlider(d, "Size", (*) => timersHud.bfSize, (v) => timersHud.setBfSize(v), 0.75, 1.5, 0.05, BarSizeText),
+                OptSlider(d, "Turn Red", (*) => timersHud.bfGold, (v) => timersHud.setBfGold(v), 0, 30, 1),
+                OptNote(d, "The seconds turn red when this many are left (0: never)."),
+                OptToggle(d, "Show Minutes (1:35, not 95)", timersHud.buffMinutes, (v) => timersHud.setMinutes("buffMinutes", v)),
+                OptToggle(d, "Aura Countdown", timersHud.bfAuras, (v) => timersHud.setBfAuras(v)),
+                OptNote(d, "Auras show no timer while you're in range. When you step out of range, this shows the seconds until the aura's effect wears off.")) },
+        { tab: "timers", title: "CD Timers", badge: "1.28f",
+            desc: "Seconds left on your abilities and items, on their buttons.",
+            on: (*) => timersHud.cooldowns, set: (v) => timersHud.setCooldowns(v), status: (*) => timersHud.cooldownStatus(),
+            reset: (*) => timersHud.resetLook("cds"),
+            opts: (d) => (OptSlider(d, "Size", (*) => timersHud.cdSize, (v) => timersHud.setCdSize(v), 0.75, 1.5, 0.05, BarSizeText),
+                OptSlider(d, "Turn Red", (*) => timersHud.cdGold, (v) => timersHud.setCdGold(v), 0, 30, 1),
+                OptNote(d, "The seconds turn red when this many are left (0: never)."),
+                OptToggle(d, "Show Minutes (1:35, not 95)", timersHud.cdMinutes, (v) => timersHud.setMinutes("cdMinutes", v)),
+                OptToggle(d, "Ready Flash", timersHud.cdReady, (v) => timersHud.setCdReady(v)),
+                OptNote(d, "A green 'Ready' for a moment when a cooldown ends."),
+                OptToggle(d, "CD Countdown Animation", timersHud.cdSweep, (v) => timersHud.setCdSweep(v)),
+                OptNote(d, "Replaces TWRPG's clock on the button with a plain dark sweep.")) },
+        { tab: "timers", title: "Buff Alerts", badge: "Both", wip: true,     ; (WIP: the user, 2026-11-01)
             desc: "A line over the game when a buff on your hero is missing or running out.",
             on: (*) => buffWatch.enabled, set: (v) => buffWatch.setEnabled(v), status: (*) => buffWatch.statusText(),
             window: (*) => BuffWatchDialog() },
-        ; the bars in one card: size, colours, numbers, mana bars and the portrait's HP / mana lines
-        { tab: "display", title: "Health and mana bars", badge: "1.28f",
-            desc: "Bar size and colours, numbers over them, mana bars, the portrait's HP and mana.",
+        ; the bars in one card: size, colours, numbers; mana bars are always there (the user, 2026-11-01)
+        { tab: "display", title: "Health and Mana Bars", badge: "1.28f",
+            desc: "Size and colors of the bars, numbers over them; mana bars under them.",
+            reset: (*) => healthBars.reset(),
             status: (*) => Wc3Both([[healthBars.enabled, "Size", (*) => healthBars.statusText()], [healthBars.colours, "Colours", (*) => healthBars.colourStatus()],
-                [healthBars.numbers, "Numbers", (*) => healthBars.numberStatus()], [healthBars.mana, "Mana bars", (*) => healthBars.manaStatus()], [healthBars.portrait, "Portrait", 0]]),
-            opts: (d) => (OptCheck(d, "Bigger health and mana bars", healthBars.enabled, (v) => healthBars.setEnabled(v)),
-                OptCheck(d, "Health bar colours", healthBars.colours, (v) => healthBars.setColours(v)),
-                OptButtons(d, [["Size…", (*) => BarSizeDialog()], ["Colours…", (*) => BarColoursDialog()]]),
+                [healthBars.numbers, "Numbers", (*) => healthBars.numberStatus()], [healthBars.mana, "Mana bars", (*) => healthBars.manaStatus()]]),
+            ; each switch with its own window's button on its row (Size… sat under the colours' switch, the user), both
+            ; named Options; titles in title case, US spelling here (the user's "Health Bar Colors")
+            opts: (d) => (OptToggle(d, "Health and Mana Size", healthBars.enabled, (v) => healthBars.setEnabled(v), 0, ["Options", (*) => BarSizeDialog()]),
+                OptToggle(d, "Health Bar Colors", healthBars.colours, (v) => healthBars.setColours(v), 0, ["Options", (*) => BarColoursDialog()]),
+                OptSwatch(d, "Mana Bar Color", (*) => healthBars.manaColour, (g) => (rgb := ChooseColour(g.Hwnd, healthBars.manaColour)) != "" ? (healthBars.setManaColour(rgb), rgb) : ""),
                 OptDivider(d),
-                OptCheck(d, "A number over every health bar", healthBars.numbers, (v) => healthBars.setNumbers(v)),
-                OptChoice(d, "Show", [[1, "Current"], [2, "Current / max"], [3, "Percent"]], (*) => healthBars.numberMode, (v) => healthBars.setNumberMode(v)),
-                OptCheck(d, "Mana bars under the health bars", healthBars.mana, (v) => healthBars.setMana(v)),
-                OptNote(d, "Mana bars' size: under Size… (numbers and mana bars use the game's Storm.dll)."),
-                OptDivider(d),
-                OptCheck(d, "Portrait: HP and mana with their regen per second", healthBars.portrait, (v) => healthBars.setPortrait(v)),
-                OptCheck(d, "and the percent", healthBars.portraitPercent, (v) => healthBars.setPortraitPercent(v), 22)) },
-        { tab: "display", title: "Game keys", badge: "1.28f",
-            desc: "Keys that wipe the trigger messages or the chat, and minimise the multiboard.",
+                OptToggle(d, "Health Bar Numbers", healthBars.numbers, (v) => healthBars.setNumbers(v)),
+                OptChoice(d, "Value", [[1, "Total"], [2, "Truncated"], [3, "Percent"]], (*) => healthBars.numberMode, (v) => healthBars.setNumberMode(v)),
+                OptNote(d, "Total: 13000. Truncated: 13k. Percent: 65%."),
+                OptSlider(d, "Size", (*) => healthBars.size("numberSize"), (v) => healthBars.setSize("numberSize", v), 0.75, 2, 0.05, BarSizeText),
+                OptChoice(d, "Color", HealthBarsEngine.NUMBER_COLOURS, (*) => healthBars.numberColour, (v) => healthBars.setNumberColour(v)),
+                OptSwatch(d, "Custom Color", (*) => healthBars.numberCustom, (g) => (rgb := ChooseColour(g.Hwnd, healthBars.numberCustom)) != "" ? (healthBars.setNumberCustom(rgb), rgb) : ""),
+                OptNote(d, "Dynamic: green, to yellow at half, to red. Owner: its bar's color (Health Bar Colors above). Custom: the swatch's."),
+                OptToggles(d, "Display", HealthBarsEngine.NUMBER_WHO, (key) => healthBars.numberShows(key), (key, on) => healthBars.setNumberShows(key, on))) },
+        { tab: "display", title: "Game Keys", badge: "1.28f",
+            desc: "Keys that wipe or hide the trigger messages or the chat, and minimise the multiboard.",
             on: (*) => gameCmds.enabled, set: (v) => gameCmds.setEnabled(v), status: (*) => gameCmds.statusText(),
             opts: (d) => (OptKey(d, "Clear messages", "clearMessages"), OptKey(d, "Clear chat", "clearChat"), OptKey(d, "Multiboard", "multiboard"),
-                OptNote(d, "Esc while setting one: no key.")) },
+                OptNote(d, "Esc while setting one: no key."), OptDivider(d), OptHeader(d, "HIDE / SHOW"),
+                OptKey(d, "Hide / show", "hideToggle"),
+                OptToggle(d, "The chat", gameCmds.hideWhat & 1, (v) => gameCmds.setHideWhat(v ? gameCmds.hideWhat | 1 : gameCmds.hideWhat & ~1)),
+                OptToggle(d, "The trigger messages", (gameCmds.hideWhat & 2) >> 1, (v) => gameCmds.setHideWhat(v ? gameCmds.hideWhat | 2 : gameCmds.hideWhat & ~2)),
+                OptToggle(d, "Hidden now", gameCmds.hidden, (v) => gameCmds.setHidden(v)),
+                OptNote(d, "The key hides the ones picked above, and shows them again. Hidden, the lines still come in: shown again, the recent ones are there. Stays as you left it in the next game.")) },
         { tab: "display", title: "Hide the UI", badge: "1.28f",
-            desc: "As WFE: the black console goes, the world shows through; the minimap and buffs stay.",
+            ; plain words (the user, 2026-11-01: the old ones were confusing): what goes, what stays, what each option does
+            desc: "Removes the black console and the top bars, so you see more of the map.",
             on: (*) => gameDisplay.hideUi, set: (v) => gameDisplay.setHideUi(v), status: (*) => gameDisplay.hideStatus(),
-            opts: (d) => OptCheck(d, "Hide the upper menu bar's buttons too", gameDisplay.hideMenu, (v) => gameDisplay.setHideMenu(v)) },
-        ; the world and the UI in one card (as WFE's widescreen and Upgraded UI)
+            opts: (d) => (OptNote(d, "Hidden: the console's black frame, the clock, the gold and lumber bar and the idle worker button. "
+                    . "Kept: the minimap, portrait, command card, inventory and buffs."),
+                OptDivider(d),
+                ; both as what stays on screen (the user's names): On = shown, the opposite of the ini's hideMenu / coverOff
+                OptToggle(d, "Show Upper Menu Bar", !gameDisplay.hideMenu, (v) => gameDisplay.setHideMenu(!v)),
+                OptNote(d, "The Quests, Menu, Allies and Log buttons at the top. Off: hidden with the rest."),
+                OptDivider(d),
+                OptToggle(d, "Show Inventory Cover", !gameDisplay.coverOff, (v) => gameDisplay.setCoverOff(!v)),
+                OptNote(d, "The art over the inventory of a unit that has none. Off: empty slots instead, even with the card switched off.")) },
+        ; the world, the UI and the cursor in one card (WFE's widescreen, Upgraded UI, Slim Cursor); plain words,
+        ; no WFE names (the user, 2026-11-01: the settings were confusing)
         { tab: "display", title: "Widescreen", badge: "1.28f",
-            desc: "As WFE's: on a wide window neither the world nor the UI is stretched.",
-            status: (*) => Wc3Both([[gameDisplay.widescreen, "World", (*) => gameDisplay.wsStatus()], [gameDisplay.wideUi, "UI", (*) => gameDisplay.wideUiStatus()]]),
-            opts: (d) => (OptCheck(d, "The world isn't stretched", gameDisplay.widescreen, (v) => gameDisplay.setWidescreen(v)),
-                OptNote(d, "Steps aside for a widescreen mix file (RenderEdge's) that already does it."),
-                OptCheck(d, "The UI isn't stretched (WFE's Upgraded UI)", gameDisplay.wideUi, (v) => gameDisplay.setWideUi(v)),
-                OptNote(d, "The command card, inventory, minimap and info panel laid out for the wide window. The buff bar's place is on the Buff bar card.")) },
+            desc: "Fixes the stretched look on a wide screen: the view, the UI and the cursor.",
+            status: (*) => Wc3Both([[gameDisplay.widescreen, "View", (*) => gameDisplay.wsStatus()], [gameDisplay.wideUi, "UI", (*) => gameDisplay.wideUiStatus()],
+                [gameDisplay.slimCursor, "Cursor", (*) => gameDisplay.slimCursorStatus()]]),
+            opts: (d) => (OptToggle(d, "Wide View", gameDisplay.widescreen, (v) => gameDisplay.setWidescreen(v)),
+                OptNote(d, "See more of the map at the sides, without stretching. Left off by itself if another widescreen mod already does it."),
+                OptToggle(d, "Wide UI", gameDisplay.wideUi, (v) => gameDisplay.setWideUi(v)),
+                OptNote(d, "The command card, inventory, minimap and unit panel keep their normal shape."),
+                OptToggle(d, "Normal Cursor", gameDisplay.slimCursor, (v) => gameDisplay.setSlimCursor(v)),
+                OptNote(d, "The mouse cursor keeps its normal shape, in menus and in games.")) },
         ; the buff bar's own settings in one place (the user's ask, 2026-10-30: the raise sat in the Widescreen UI's
         ; Options): the switch is the bigger size; the raise is on its own (the module's, or the Widescreen UI's layout when that's on)
-        { tab: "display", title: "Buff bar", badge: "1.28f",
+        { tab: "display", title: "Buff Bar", badge: "1.28f",
             desc: "The buff bar bigger (x1 to x2), and raised over the console.",
             on: (*) => gameDisplay.buffBar, set: (v) => gameDisplay.setBuffBar(v), status: (*) => gameDisplay.buffBarStatus(),
             opts: (d) => (OptSlider(d, "Size", (*) => gameDisplay.buffBarScale, (v) => gameDisplay.setBuffBarScale(v), 1, 2, 0.05, BarSizeText),
-                OptNote(d, "Times the game's own size (the card's switch). Still 8 buffs at most: the game has 8 buff icons. With the Widescreen UI on, it grows to the right instead."),
+                OptNote(d, "Times the game's own size (the card's switch). Still 8 buffs at most: the game has 8 buff icons. With Wide UI on (Widescreen card), it grows to the right instead."),
                 OptDivider(d),
-                OptCheck(d, "Raise the buff bar over the console", gameDisplay.buffBarUp, (v) => gameDisplay.setBuffBarUp(v)),
-                OptNote(d, "As WFE's upgraded buff bar: it floats above the command card, without its label. With or without the Widescreen UI, whatever this card's switch is.")) },
-        { tab: "display", title: "Hide hover names", badge: "1.28f",
-            desc: "As WFE's Hero Overhead Tip off: no name over the unit under the mouse.",
+                OptToggle(d, "Raise the buff bar over the console", gameDisplay.buffBarUp, (v) => gameDisplay.setBuffBarUp(v)),
+                OptNote(d, "The buffs float above the command card, without their label. Works whatever this card's switch is.")) },
+        { tab: "display", title: "Hide Hover Names", badge: "1.28f",
+            desc: "No name pops up over the unit under the mouse.",
             on: (*) => gameDisplay.unitNames, set: (v) => gameDisplay.setUnitNames(v), status: (*) => gameDisplay.unitNamesStatus() },
-        { tab: "display", title: "Fast menu", badge: "1.28f",
-            desc: "As WFE's: the menus' screens change at once, without their slow animations.",
-            on: (*) => gameDisplay.fastMenu, set: (v) => gameDisplay.setFastMenu(v), status: (*) => gameDisplay.fastMenuStatus() },
-        { tab: "display", title: "Detailed tooltips", badge: "1.28f",
-            desc: "As WFE's: the damage and armor tooltips show cooldown, attacks a second, speed.",
+        { tab: "display", title: "Fast Menu", badge: "1.28f",
+            desc: "Menu screens switch instantly, with no slide-in animations.",
+            on: (*) => gameDisplay.fastMenu, set: (v) => gameDisplay.setFastMenu(v), status: (*) => gameDisplay.fastMenuStatus(),
+            opts: (d) => (OptToggle(d, "Bring Game to Front", gameDisplay.toFront, (v) => gameDisplay.setToFront(v)),
+                OptNote(d, "When a game starts while Warcraft III is behind other windows or minimised, it comes to the front. Works even with the card switched off.")) },
+        { tab: "display", title: "Detailed Tooltips", badge: "1.28f",
+            desc: "The damage and armor tooltips also show cooldown, attacks a second and speed.",
             on: (*) => gameDisplay.tooltips, set: (v) => gameDisplay.setTooltips(v), status: (*) => gameDisplay.tooltipsStatus() },
-        { tab: "display", title: "FPS unlock", badge: "1.28f",
-            desc: "Lifts the game's frame rate cap, up to the limit you pick. Off puts it back.",
+        { tab: "display", title: "FPS Unlock", badge: "1.28f",
+            desc: "Lifts the game's frame rate cap, up to the limit you pick, and turns vsync off (as WFE), so it isn't held to your screen's refresh rate. Off puts both back.",
             on: (*) => gameDisplay.fps, set: (v) => gameDisplay.setFps(v), status: (*) => gameDisplay.fpsStatus(),
             opts: (d) => (OptSlider(d, "Limit", (*) => gameDisplay.fpsLimit, (v) => gameDisplay.setFpsLimit(v), 64, 1000, 1),
                 OptNote(d, "Frames a second, 64 to 1000.")) },
         ; out of the Cooldowns' Options (the user's cleanup): cards of their own, on the Combat tab
-        { tab: "combat", title: "Allies' and bosses' cards", badge: "1.28f",
+        { tab: "combat", title: "Allies' and Bosses' Cards", badge: "1.28f",
             desc: "An ally's or a boss's unit selected: its abilities and cooldowns on the card.",
             on: (*) => timersHud.allies, set: (v) => timersHud.setAllies(v), status: (*) => timersHud.alliesStatus(),
-            opts: (d) => (OptCheck(d, "Enemies' too (bosses, creeps)", timersHud.alliesEnemies, (v) => timersHud.setAlliesEnemies(v)),
-                OptNote(d, "As WFE's ally ability bar, as an observer sees it. Clicking their buttons does nothing. A boss TWRPG holds paused until it's engaged shows an empty card till then.")) },
+            opts: (d) => (OptToggle(d, "Enemies' too (bosses, creeps)", timersHud.alliesEnemies, (v) => timersHud.setAlliesEnemies(v)),
+                OptNote(d, "Shown as an observer sees it. Clicking their buttons does nothing. A boss TWRPG holds paused until it's engaged shows an empty card till then.")) },
         { tab: "combat", title: "Pings", badge: "1.28f",
-            desc: "Alt + click an ability, item, buff, stat or the portrait: your allies are told.",
+            desc: "Tell your allies a cooldown, buff or stat: Alt + click it, or a key.",
             on: (*) => timersHud.pings, set: (v) => timersHud.setPings(v), status: (*) => timersHud.pingStatus(),
-            opts: (d) => OptNote(d, "As WFE's ping, to your allies (who gets it: the game's Chat dialog):`n'Paladin >> Holy Light | Cooldown: 7', '| Ready!' or '| Not enough mana!'`na buff: 'Paladin >> Inner Fire | 12 s left' or '| active'`nthe portrait: HP and mana (and a hero's level); the damage, armor and hero icons: their numbers.`nYour units', allies' and enemies'.") },
-        { tab: "combat", title: "Boss timers", badge: "1.28f", wip: true,
+            ; how the line reads, and keys to ping without the mouse (the user's asks, 2026-11-01)
+            opts: (d) => (OptNote(d, "Alt + click an ability, item, buff, stat icon or the portrait, yours, an ally's or an enemy's. The line goes where the game's Chat dialog sends (your allies unless changed)."),
+                OptDivider(d),
+                OptChoice(d, "Text", TimerHud.PING_STYLES, (*) => timersHud.pingStyle, (v) => timersHud.setPingStyle(v)),
+                OptNote(d, "Full: 'Paladin >> Holy Light | Cooldown: 8'. Short: 'Holy Light: 8s'. Custom: the line below."),
+                OptEdit(d, "Custom", (*) => timersHud.pingFormat, (v) => timersHud.setPingFormat(v)),
+                OptNote(d, "{unit}, {name} and {status} are filled in, e.g. '{name} is ready in {status}'."),
+                OptDivider(d),
+                OptToggle(d, "Ping by Key", timersHud.pingKeys, (v) => timersHud.setPingKeys(v)),
+                OptNote(d, "Hold Ctrl and press an ability's or item's key to ping it: your key from the Remap page, or the game's."),
+                OptKeySet(d, "Ping All CDs", (*) => timersHud.pingAllKey, (k) => timersHud.setPingAllKey(k)),
+                OptNote(d, "One line with every ability and item on cooldown.")) },
+        { tab: "combat", title: "Boss Timers", badge: "1.28f", wip: true,
             desc: "Learns each boss's spells over your attempts and counts down to the next ones.",
             on: (*) => bossBars.enabled, set: (v) => bossBars.setEnabled(v), status: (*) => bossBars.statusText(),
             opts: (d) => (OptSlider(d, "Rows", (*) => bossBars.rowCount, (v) => bossBars.setNumber("rows", v, 3, 8, true), 3, 8, 1),
                 OptSlider(d, "Warn at", (*) => bossBars.warnSecs, (v) => bossBars.setNumber("warn", v, 0, 10), 0, 10, 0.5, SecsText),
                 OptNote(d, "A bar turns red this long before its spell (an HP mark: within 5%)."),
                 OptSlider(d, "Bosses from", (*) => bossBars.minHp, (v) => bossBars.setNumber("minHp", v, 0, 1000000), 0, 100000, 1000),
-                OptNote(d, "HP: an enemy with less isn't timed (its minions). The meter's pinned unit always is."),
+                OptNote(d, "HP: an enemy with less isn't timed (its minions)."),
                 OptSlider(d, "Opacity", (*) => bossBars.opacity, (v) => (bossBars.setNumber("opacity", v, 30, 100), bossBars.rebuild(), true), 30, 100, 1),
                 OptNote(d, "Each attempt teaches it: when each spell first came (from the first hit, and at what HP) and how often after. The first attempt only learns; '~' means the times spread; 'at 50%' a spell that comes at an HP mark."),
                 OptDivider(d),
                 OptButtons(d, [["Show the timers", (*) => (bossBars.setHidden(false), RefreshWc3())], ["Show a sample", (*) => bossBars.setSample(true)], ["Hide the sample", (*) => bossBars.setSample(false)],
                     ["Forget all", (*) => (MsgBox("Forget what the boss timers learned about every boss?", "TW Companion", "YesNo 0x40000") = "Yes" ? (bossBars.forget(), RefreshWc3()) : 0)]]),
                 OptNote(d, "It comes up by itself when you hit a boss or it casts. Its ✕ hides it until the next attempt; Show the timers brings it back now. The sample is a made-up boss: drag the window where you want it.")) },
-        { tab: "hosting", title: "Lobby latency", badge: "1.28f",
-            desc: "Games you host answer orders sooner: a shorter turn time, as WFE's.",
+        { tab: "hosting", title: "Lobby Latency", badge: "1.28f",
+            desc: "Games you host answer orders sooner: a shorter turn time.",
             on: (*) => gameDisplay.latency, set: (v) => gameDisplay.setLatency(v), status: (*) => gameDisplay.latencyStatus(),
             opts: (d) => (OptSlider(d, "Latency", (*) => gameDisplay.latencyMs, (v) => gameDisplay.setLatencyMs(v), 5, 1000, 1),
-                OptNote(d, "Milliseconds, 5 to 1000. The game's own is 100, as is WFE's default.")) },
-        { tab: "hosting", title: "Start countdown", badge: "1.28f",
-            desc: "As WFE's: games you host start this long after Start Game, not 6 s.",
+                OptNote(d, "Milliseconds, 5 to 1000. The game's own is 100.")) },
+        { tab: "hosting", title: "Start Countdown", badge: "1.28f",
+            desc: "Games you host start this long after Start Game, not the usual 6 s.",
             on: (*) => gameDisplay.countdown, set: (v) => gameDisplay.setCountdown(v), status: (*) => gameDisplay.countdownStatus(),
             opts: (d) => (OptSlider(d, "Seconds", (*) => gameDisplay.countdownSecs, (v) => gameDisplay.setCountdownSecs(v), 0, 6, 0.1, SecsText),
-                OptNote(d, "From 0 to 6 s; the game's own is 6. WFE adds 0.1 s, so does this.")) },
-        { tab: "hosting", title: "Battle.net login", badge: "1.28f",
+                OptNote(d, "From 0 to 6 s; the game's own is 6.")) },
+        { tab: "hosting", title: "Battle.net Login", badge: "1.28f",
             desc: "Straight to Battle.net, logged in, and into your game (or the custom games).",
             on: (*) => bnetLogin.enabled, set: (v) => bnetLogin.setEnabled(v), status: (*) => bnetLogin.statusText(),
             window: (*) => BattleNetLoginDialog() },
@@ -222,37 +270,26 @@ Wc3ScreenQcStatus(*) {
 BuildWc3Page() {
     global
     local x := 40, y := 160, cw := 682
-    ; the version switch, at the far right of the title row (page space is
-    ; shifted by CX - 40, CY - 160), what's running just left of it
-    local vx := TB_R - (CX - 40) - 2 * 86 + 4
-    for i, v in Wc3Versions() {
-        local b := MkButton(v[2], vx + (i - 1) * 86, TB_Y + 1 - CY + 160, 82, 26, C.chip, C.muted, Wc3ShowVersion.Bind(v[1]))
-        wc3VerBtns[v[1]] := b
-        AddToPage("wc3", b)
-    }
-    wc3VerText := mainGui.AddText("x" (vx - 8 - 270) " y" (TB_Y + 5 - CY + 160) " w270 h18 Right 0x200 +Background" C.panel " c" C.dim, "")
-    UISetFont(wc3VerText, "s8")
-    AddToPage("wc3", wc3VerText)
-    ; tabs, like the Overlay page's dock switch
+    ; the game module in the title row (the user, 2026-11-01: the version switch's place): its status, then Log,
+    ; Check and its On switch at the far right (page space is shifted by CX - 40, CY - 160); the tabs under it
+    local mx := TB_R - (CX - 40) - 3 * 76 + 6, ty := TB_Y + 1 - CY + 160
+    wc3ModuleText := mainGui.AddText("x" (x + 80) " y" (ty + 4) " w" (mx - 8 - x - 80) " h18 Right 0x200 +Background" C.panel " c" C.dim, "")
+    UISetFont(wc3ModuleText, "s8")
+    local logBtn := MkButton("Log", mx, ty, 70, 26, C.chip, C.text, (*) => Wc3OpenLog())
+    local chkBtn := MkButton("Check", mx + 76, ty, 70, 26, C.chip, C.text, (*) => ModuleCheckDialog())
+    wc3ModuleBtn := MkButton("Off", mx + 152, ty, 70, 26, C.chip, C.muted, (*) => (gameModule.setEnabled(!gameModule.enabled), RefreshWc3()))
+    AddToPage("wc3", wc3ModuleText, logBtn, chkBtn, wc3ModuleBtn)
+    wc3ModuleRow := [wc3ModuleText, logBtn, chkBtn, wc3ModuleBtn]
+    ; the tabs, like the Overlay page's dock switch
     for i, t in Wc3Tabs() {
         local b := MkButton(t[2], x + (i - 1) * 96, y, 90, 28, C.chip, C.muted, Wc3ShowTab.Bind(t[1]))
         wc3TabBtns[t[1]] := b
         AddToPage("wc3", b)
     }
-    ; the game module (1.28f side only): its master switch and log
-    local gl := mainGui.AddText("x" x " y" (y + 40) " w170 h22 0x200 +Background" C.panel " c" C.text, "Game module (1.28f)")
-    UISetFont(gl, "s10 w600")
-    wc3ModuleText := mainGui.AddText("x" (x + 176) " y" (y + 40) " w" (cw - 176 - 246) " h22 0x200 +Background" C.panel " c" C.dim, "")
-    UISetFont(wc3ModuleText, "s8")
-    local chkBtn := MkButton("Check", x + cw - 236, y + 38, 70, 26, C.chip, C.text, (*) => ModuleCheckDialog())
-    wc3ModuleBtn := MkButton("Off", x + cw - 160, y + 38, 70, 26, C.chip, C.muted, (*) => (gameModule.setEnabled(!gameModule.enabled), RefreshWc3()))
-    local logBtn := MkButton("Log", x + cw - 84, y + 38, 70, 26, C.chip, C.text, (*) => Wc3OpenLog())
-    AddToPage("wc3", gl, wc3ModuleText, chkBtn, wc3ModuleBtn, logBtn)
-    wc3ModuleRow := [gl, wc3ModuleText, chkBtn, wc3ModuleBtn, logBtn]
     ; feature cards, all built at one spot: RefreshWc3 shows the tab's and
     ; version's own and lays them out in two columns
     for f in Wc3Features() {
-        local top := y + 82, cwd := WC3_COL_W, right := x + cwd - 12 - 64
+        local top := y + 42, cwd := WC3_COL_W, right := x + cwd - 12 - 64
         local card := Box("wc3", x, top, cwd, WC3_CARD_H, C.card, C.border, 6)
         local tt := mainGui.AddText("x" (x + 12) " y" (top + 6) " w200 h20 0x200 +Background" C.card " c" C.text, f.title)
         UISetFont(tt, "s10 w600")
@@ -300,6 +337,8 @@ Wc3Options(f, *) {
     d := Wc3Dialog(f.title, f.desc, 440)
     g := d.g
     (o := f.opts)(d)
+    if f.HasProp("reset")
+        d.reset := (*) => ((r := f.reset)(), Wc3Options(f))
     Wc3DialogShow(d)
     return g
 }
@@ -328,7 +367,7 @@ Wc3Hover(wParam, lParam, msg, hwnd) {
 Wc3HintLine() {
     global wc3HoverCard, wc3Planned, wc3Tab, wc3Ver, C
     if hc := wc3HoverCard {
-        SetIf(wc3Planned, hc.f.title " (" Wc3BadgeText(hc.f, wc3Ver) "): " hc.f.desc "`n" hc.f.status())
+        SetIf(wc3Planned, hc.f.title ((bt := Wc3BadgeText(hc.f, wc3Ver)) != "" ? " (" bt ")" : "") ": " hc.f.desc "`n" hc.f.status())
         wc3Planned.Opt("c" C.muted)
     } else {
         SetIf(wc3Planned, (p := Wc3PlannedText(wc3Tab, wc3Ver)) != "" ? p : "Point at a feature to see what it does.")
@@ -347,7 +386,7 @@ BuffWatchDialog() {
     if g
         try g.Destroy()
     list := buffWatch.buffs()
-    d := Wc3Dialog("Buff alerts", "A line over the game when a buff you watch is missing on your hero, or running out.", 480)
+    d := Wc3Dialog("Buff Alerts", "A line over the game when a buff you watch is missing on your hero, or running out.", 480)
     g := d.g
     if wc3Ver = "128" {
         OptHeader(d, "ON YOUR HERO NOW")
@@ -431,37 +470,72 @@ BattleNetLoginDialog() {
     static g := 0
     if g
         try g.Destroy()
-    d := Wc3Dialog("Battle.net login", "At the main menu, the game goes to Battle.net and logs in with your account: on the gateway chosen in the game (eurobattle.net).", 460)
+    d := Wc3Dialog("Battle.net Login", "At the main menu, the game goes to Battle.net and logs in with your account: on the gateway chosen in the game (eurobattle.net).", 460)
     g := d.g
     row(label, opts, value) {
         lb := g.AddText("x" d.x " y" (d.y + 3) " w100 h22 0x200 +Background" C.card " c" C.text, label)
         e := g.AddEdit("x" (d.x + 104) " y" (d.y + 1) " w" (d.tw - 104 - 100) " h24 +Background" C.well " c" C.text " " opts, value)
         return e
     }
-    acc := row("Account", "Limit31", bnetLogin.account)
-    acc.OnEvent("Change", (src, *) => bnetLogin.setAccount(src.Value))
-    d.y += 34
+    ; the account the next login uses: a button with its name, a click opens the accounts (the user, 2026-11-01:
+    ; several saved, each with its own password); the password row below is the picked account's
+    g.AddText("x" d.x " y" (d.y + 3) " w100 h22 0x200 +Background" C.card " c" C.text, "Account")
+    acc := g.AddText("x" (d.x + 104) " y" d.y " w" (d.tw - 104 - 100) " h28 Center 0x200 +Background" C.chip " c" C.text,
+        (bnetLogin.account != "" ? bnetLogin.account : "add one") "  ▾")
+    UISetFont(acc, "s9 w600"), Box.Round(acc, d.tw - 104 - 100, 28, 4)
+    acc.OnEvent("Click", (*) => BattleNetAccountMenu())
+    d.y += 36
     pw := row("Password", "Password Limit63", "")
     SendMessage(0x1501, 1, StrPtr(bnetLogin.hasPassword() ? "saved (type to replace)" : "not saved yet"), pw)   ; EM_SETCUEBANNER
     save := g.AddText("x" (d.x + d.tw - 90) " y" (d.y - 1) " w90 h28 Center 0x200 +Background" C.chip " c" C.text, "Save")
     UISetFont(save, "s9 w600"), Box.Round(save, 90, 28, 4)
-    save.OnEvent("Click", (*) => (pw.Value != "" && (bnetLogin.setPassword(pw.Value) ? Toast("Password saved in Windows' Credential Manager") : Toast("The password couldn't be saved", "error")),
+    save.OnEvent("Click", (*) => (pw.Value != "" && (bnetLogin.account = "" ? Toast("Add an account first", "error")
+        : bnetLogin.setPassword(pw.Value) ? Toast("Password for " bnetLogin.account " saved in Windows' Credential Manager") : Toast("The password couldn't be saved", "error")),
         pw.Value := "", BattleNetLoginDialog(), RefreshWc3()))
     d.y += 36
     OptNote(d, "The password is kept in Windows' Credential Manager (encrypted for your Windows account), never in the companion's files. It goes to the game only at the login screen.")
     OptButtons(d, [["Forget the password", (*) => (bnetLogin.setPassword(""), Toast("Password removed"), BattleNetLoginDialog(), RefreshWc3())]])
     OptDivider(d)
     OptHeader(d, "THEN")
-    OptCheck(d, "Open the custom games", bnetLogin.customGames, (v) => bnetLogin.setCustomGames(v))
+    OptToggle(d, "Open the custom games", bnetLogin.customGames, (v) => bnetLogin.setCustomGames(v))
     gm := row("Join game", "Limit31", bnetLogin.game)
     SendMessage(0x1501, 1, StrPtr("its name (empty: the list)"), gm)       ; EM_SETCUEBANNER
     gm.OnEvent("Change", (src, *) => bnetLogin.setGame(src.Value))
     d.y += 34
-    OptNote(d, "Joined by its name as soon as you're in. Empty, or if it isn't there: the custom games list stays open to pick from.")
+    OptNote(d, "Joined by its name as soon as you're in. Empty: the custom games list stays open to pick from.")
+    OptSlider(d, "Try again every", (*) => bnetLogin.retry, (v) => (IsNumber(v) && (bnetLogin.setRetry(Round(Min(Max(v + 0, 0), 30))), true)), 0, 30, 1)
+    OptSlider(d, "For up to (min)", (*) => bnetLogin.retryFor, (v) => (IsNumber(v) && (bnetLogin.setRetryFor(Round(Min(Max(v + 0, 1), 60))), true)), 1, 60, 1)
+    OptNote(d, "If the game isn't there yet (or is full), its message is closed and the join tried again every so many seconds (0 = once only). Hold Shift to stop.")
     OptDivider(d)
     OptNote(d, "Once each time the game starts. Hold Shift at the main menu to stay there. A wrong password isn't tried again: the game says so, log in yourself.")
     Wc3DialogShow(d)
     return g
+}
+
+; the saved accounts: pick one (the next login uses it), add one, remove the picked one (its password too)
+BattleNetAccountMenu() {
+    global bnetLogin
+    m := Menu(), cur := bnetLogin.account
+    for a in bnetLogin.accounts() {
+        m.Add(a (bnetLogin.hasPassword(a) ? "" : "  (no password)"), ((an, *) => (bnetLogin.setAccount(an), BattleNetLoginDialog(), RefreshWc3())).Bind(a))
+        if a = cur
+            m.Check(a (bnetLogin.hasPassword(a) ? "" : "  (no password)"))
+    }
+    if bnetLogin.accounts().Length
+        m.Add()
+    m.Add("Add an account…", (*) => BattleNetAccountAdd())
+    if cur != "" {
+        m.Add("Remove '" cur "'", (*) => (Dialog("Remove the account '" cur "' and its saved password?", "Remove account", ["Remove", "Cancel"]) = "Remove"
+            && bnetLogin.removeAccount(cur), BattleNetLoginDialog(), RefreshWc3()))
+    }
+    m.Show()
+}
+BattleNetAccountAdd() {
+    global bnetLogin
+    name := AskText("Add an account", "Its Battle.net account name. Then type its password and Save: each account keeps its own.", "")
+    if name != "" && bnetLogin.setAccount(name) = ""
+        Toast("Not a name", "error")
+    BattleNetLoginDialog(), RefreshWc3()
 }
 
 ; a dialog in the companion's style: -> { g, card, x, tw, w, y } to add rows to, then Wc3DialogShow
@@ -486,6 +560,11 @@ Wc3DialogShow(d) {
     close := g.AddText("x" (w - d.x - 104) " y" y " w104 h34 Center 0x200 +Background" C.chip " c" C.text, "Close")
     UISetFont(close, "s9 w600"), Box.Round(close, 104, 34, 4)
     close.OnEvent("Click", (*) => (g.Destroy(), RefreshWc3()))
+    if d.HasProp("reset") {             ; this window's settings back to their defaults (it opens again with them)
+        rs := g.AddText("x" d.x " y" y " w150 h34 Center 0x200 +Background" C.chip " c" C.muted, "Reset to default")
+        UISetFont(rs, "s9 w600"), Box.Round(rs, 150, 34, 4)
+        rs.OnEvent("Click", (*) => (r := d.reset)())
+    }
     h := y + 34 + 24
     d.card.Move(, , , h - 2)
     g.OnEvent("Escape", (*) => (g.Destroy(), RefreshWc3()))
@@ -498,13 +577,24 @@ Wc3DialogShow(d) {
 }
 
 ; -- rows for the Options windows (d: a Wc3Dialog) ------------------------------
-; a checkbox; indent moves it right (a sub-option)
-OptCheck(d, text, on, set, indent := 0) {
+; a switch: its text, and an On/Off toggle at the row's end (MkToggle); indent moves the text right (a sub-option);
+; btn: [text, click], a button of its own just before the switch (its window: Options)
+OptToggle(d, text, on, set, indent := 0, btn := 0) {
     global C
-    cb := d.g.AddCheckbox("x" (d.x + indent) " y" d.y " w" (d.tw - indent) " h24 +Background" C.card " c" C.text (on ? " Checked" : ""), " " text)
-    cb.OnEvent("Click", (src, *) => set(src.Value))
-    d.y += 30
-    return cb
+    bw := 0
+    if btn {
+        b := d.g.AddText("x0 y" d.y " w60 h24 Center 0x200 +Background" C.chip " c" C.text, btn[1])
+        UISetFont(b, "s9 w600")
+        bw := Max(80, TextWidth(b, btn[1]) + 24), b.Move(d.x + d.tw - 56 - 8 - bw, , bw), Box.Round(b, bw, 24, 4)
+        b.OnEvent("Click", btn[2])
+        bw += 8
+    }
+    tw := d.tw - indent - 66 - bw
+    lb := d.g.AddText("x" (d.x + indent) " y" (d.y + 2) " w" tw " h20 +Background" C.card " c" C.text, text)
+    nh := Max(20, TextHeight(lb, text, tw)), lb.Move(, , , nh)
+    t := MkToggle(d.g, d.x + d.tw - 56, d.y, on, (v) => set(v ? 1 : 0))
+    d.y += Max(30, nh + 10)
+    return t
 }
 ; a number: a slider and a box to type in (the game changes as you go). get() -> the value,
 ; set(v) -> false if it isn't one; step: the slider's step (0.1 for tenths); fmt: the box's text
@@ -524,15 +614,13 @@ OptSlider(d, label, get, set, lo, hi, step, fmt := 0) {
 ; one of a few: a row of buttons, the chosen one lit. choices: [[value, text], ...]
 OptChoice(d, label, choices, get, set) {
     global C
-    g := d.g, bx := d.x + 80, btns := []
+    g := d.g, btns := []
     lb := g.AddText("x" d.x " y" (d.y + 3) " w76 h22 0x200 +Background" C.card " c" C.text, label)
     for ch in choices {
-        b := g.AddText("x" bx " y" d.y " w60 h26 Center 0x200 +Background" C.chip " c" C.muted, ch[2])
-        UISetFont(b, "s9 w600")
-        bw := Max(70, TextWidth(b, ch[2]) + 22), b.Move(, , bw), Box.Round(b, bw, 26, 4)
+        b := OptChip(g, d.x, d.y, ch[2])
         btns.Push({ ctl: b, v: ch[1] })
-        bx += bw + 6
     }
+    OptRight(d, btns.Length, (i) => btns[i].ctl)
     paint() {
         for it in btns
             it.ctl.Opt("+Background" (it.v = get() ? C.navOn : C.chip) " +c" (it.v = get() ? C.accent : C.muted)), it.ctl.Redraw()
@@ -542,18 +630,62 @@ OptChoice(d, label, choices, get, set) {
     paint()
     d.y += 34
 }
-; a row of buttons: [[text, click], ...]
+; a row of buttons: [[text, click], ...], at the row's right end
 OptButtons(d, list) {
     global C
-    bx := d.x
+    bts := []
     for b in list {
-        bt := d.g.AddText("x" bx " y" d.y " w60 h28 Center 0x200 +Background" C.chip " c" C.text, b[1])
+        bt := d.g.AddText("x" d.x " y" d.y " w60 h28 Center 0x200 +Background" C.chip " c" C.text, b[1])
         UISetFont(bt, "s9 w600")
         bw := Max(90, TextWidth(bt, b[1]) + 24), bt.Move(, , bw), Box.Round(bt, bw, 28, 4)
         bt.OnEvent("Click", b[2])
-        bx += bw + 8
+        bts.Push(bt)
     }
+    OptRight(d, bts.Length, (i) => bts[i], 8)
     d.y += 36
+}
+; a row's controls moved to end at its right edge, in order, gap apart (the user's general rule: to the right)
+OptRight(d, n, ctl, gap := 6) {
+    total := 0
+    loop n
+        ctl(A_Index).GetPos(, , &rw), total += rw + (A_Index > 1 ? gap : 0)          ; (GetPos is in base units: WindowScale)
+    x := d.x + d.tw - total
+    loop n {
+        ct := ctl(A_Index)
+        ct.GetPos(, , &rw), ct.Move(x), x += rw + gap
+    }
+}
+; a line of text to type: its label, and a box (saved as you type)
+OptEdit(d, label, get, set) {
+    global C
+    g := d.g
+    g.AddText("x" d.x " y" (d.y + 3) " w76 h22 0x200 +Background" C.card " c" C.text, label)
+    ed := g.AddEdit("x" (d.x + 80) " y" (d.y + 1) " w" (d.tw - 80) " h24 +Background" C.well " c" C.text, get())
+    ed.OnEvent("Change", (src, *) => set(src.Value))
+    d.y += 34
+    return ed
+}
+; a key of the companion's: its label, the key, and Set key (Esc while asked: none). get() -> the key, set(key)
+OptKeySet(d, label, get, set) {
+    global C, remap
+    g := d.g
+    g.AddText("x" d.x " y" (d.y + 3) " w140 h22 0x200 +Background" C.card " c" C.text, label)
+    kt := g.AddText("x" (d.x + 146) " y" (d.y + 3) " w" (d.tw - 146 - 100) " h22 Right 0x200 +Background" C.card " c" C.accent, (k := get()) != "" ? ReadableHotkey(k) : "none")
+    b := g.AddText("x" (d.x + d.tw - 90) " y" d.y " w90 h28 Center 0x200 +Background" C.chip " c" C.text, "Set key")
+    UISetFont(b, "s9 w600"), Box.Round(b, 90, 28, 4)
+    ask(*) {
+        b.Text := "press…"
+        combo := RegExReplace(KeyWaitCombo(), "[<>]")
+        b.Text := "Set key"
+        if combo = ""
+            return
+        k := combo = "Escape" ? "" : combo
+        if k != "" && (why := remap.reserved(k)) != ""
+            return Toast(ReadableHotkey(k) " is already " why, "error")
+        set(k), kt.Text := k != "" ? ReadableHotkey(k) : "none"
+    }
+    b.OnEvent("Click", ask)
+    d.y += 34
 }
 ; a game key (GameCommands): its key, and a button that asks for a new one
 OptKey(d, label, name) {
@@ -580,10 +712,44 @@ OptColour(d, label, get, pick, boxText, check) {
     g := d.g, col := get()
     lb := g.AddText("x" d.x " y" (d.y + 3) " w140 h22 0x200 +Background" C.card " c" C.text, label)
     sw := g.AddText("x" (d.x + 146) " y" (d.y + 3) " w60 h22 +Border +Background" (col = "player" ? C.card : col), "")
-    cb := g.AddCheckbox("x" (d.x + 146 + 60 + 14) " y" (d.y + 1) " w" (d.tw - 146 - 60 - 14) " h26 +Background" C.card " c" C.text (col = "player" ? " Checked" : ""), " " boxText)
-    paint() => (cur := get(), sw.Opt("+Background" (cur = "player" ? C.card : cur)), sw.Redraw(), cb.Value := cur = "player")
+    pb := OptChip(g, d.x + 146 + 60 + 14, d.y, boxText)
+    pb.GetPos(, , &pw), pb.Move(d.x + d.tw - pw), sw.Move(d.x + d.tw - pw - 12 - 60)
+    paint() => (cur := get(), sw.Opt("+Background" (cur = "player" ? C.card : cur)), sw.Redraw(), Wc3SetSelected(pb, cur = "player"))
     sw.OnEvent("Click", (*) => (pick() != "" && paint()))
-    cb.OnEvent("Click", (src, *) => (check(src.Value), paint()))
+    pb.OnEvent("Click", (*) => (check(get() != "player" ? 1 : 0), paint()))
+    paint()
+    d.y += 34
+}
+; a colour swatch to click (Windows' colour dialog): get() -> RRGGBB; pick(g) -> the new RRGGBB or ""
+OptSwatch(d, label, get, pick) {
+    global C
+    g := d.g
+    lb := g.AddText("x" d.x " y" (d.y + 3) " w140 h22 0x200 +Background" C.card " c" C.text, label)
+    sw := g.AddText("x" (d.x + d.tw - 60) " y" (d.y + 3) " w60 h22 +Border +Background" get(), "")
+    sw.OnEvent("Click", (*) => ((rgb := pick(g)) != "" && (sw.Opt("+Background" rgb), sw.Redraw())))
+    d.y += 34
+}
+; a button that's lit while it's on (OptToggles', OptColour's), as OptChoice's
+OptChip(g, x, y, text) {
+    global C
+    b := g.AddText("x" x " y" y " w60 h26 Center 0x200 +Background" C.chip " c" C.muted, text)
+    UISetFont(b, "s9 w600")
+    bw := Max(70, TextWidth(b, text) + 22), b.Move(, , bw), Box.Round(b, bw, 26, 4)
+    return b
+}
+; any of a few: a row of buttons after a label, each lit while it's on: items [[key, text], ...]; on(key) -> 0/1, set(key, on)
+OptToggles(d, label, items, on, set) {
+    global C
+    g := d.g, bx := d.x + 80
+    g.AddText("x" d.x " y" (d.y + 3) " w76 h22 0x200 +Background" C.card " c" C.text, label)
+    chips := []
+    for it in items {
+        b := OptChip(g, bx, d.y, it[2])
+        Wc3SetSelected(b, on(it[1]))
+        b.OnEvent("Click", ((key, src, *) => (set(key, on(key) ? 0 : 1), Wc3SetSelected(src, on(key)))).Bind(it[1]))
+        chips.Push(b)
+    }
+    OptRight(d, chips.Length, (i) => chips[i])
     d.y += 34
 }
 OptNote(d, text) {
@@ -607,7 +773,7 @@ BarSizeDialog(*) {
     static g := 0
     if g
         try g.Destroy()
-    d := Wc3Dialog("Health and mana bar size", "Health bars: times the game's own size (with Bigger health and mana bars on). Mana bars: times their health bar's.", 460)
+    d := Wc3Dialog("Health and Mana Size", "Health bars: times the game's own size (with Health and Mana Size on). Mana bars: times their health bar's.", 460)
     g := d.g
     for sec in [["HEALTH BARS", [["height", "Height"], ["width", "Width"]]], ["MANA BARS", [["manaHeight", "Height"], ["manaWidth", "Width"]]]] {
         if sec[1] = "MANA BARS"
@@ -617,8 +783,9 @@ BarSizeDialog(*) {
             lim := HealthBarsEngine.SIZES[r[1]]
             OptSlider(d, r[2], ((k, *) => healthBars.size(k)).Bind(r[1]), ((k, v) => healthBars.setSize(k, v)).Bind(r[1]), lim[2], lim[3], 0.01, BarSizeText)
         }
-        OptNote(d, sec[1] = "HEALTH BARS" ? "×0.25 to ×4; ×1 is the game's own. The width is experimental." : "×0.25 to ×2 of the health bar; shown with Mana bars on.")
+        OptNote(d, sec[1] = "HEALTH BARS" ? "×0.25 to ×4; ×1 is the game's own. The width is experimental." : "×0.25 to ×2 of the health bar.")
     }
+    d.reset := (*) => (healthBars.reset("sizes"), BarSizeDialog())
     Wc3DialogShow(d)
     return g
 }
@@ -632,16 +799,17 @@ BarColoursDialog() {
     static g := 0
     if g
         try g.Destroy()
-    d := Wc3Dialog("Health bar colours", "By owner (your own colour, or each owner's player colour), or by health left.", 440)
+    d := Wc3Dialog("Health Bar Colors", "By owner (your own color, or each owner's player color), or by health left.", 440)
     g := d.g
-    OptChoice(d, "Colour", [["owner", "By owner"], ["health", "By health"]], (*) => healthBars.colourMode, (v) => healthBars.setColourMode(v))
+    OptChoice(d, "Color", [["owner", "By owner"], ["health", "By health"]], (*) => healthBars.colourMode, (v) => healthBars.setColourMode(v))
     OptNote(d, "By health: green, to yellow at half, to red.")
     OptDivider(d)
     OptHeader(d, "BY OWNER")
     for o in HealthBarsEngine.OWNERS
-        OptColour(d, o[3], ((key, *) => healthBars.colour(key)).Bind(o[1]), BarPickColour.Bind(o[1], g), "Player colour",
+        OptColour(d, o[3], ((key, *) => healthBars.colour(key)).Bind(o[1]), BarPickColour.Bind(o[1], g), "Player Color",
             ((key, def, on) => BarPlayerColour(key, def, on)).Bind(o[1], o[2]))
-    OptNote(d, "Click a colour to change it. Player colour: each owner's own (the game's 12).")
+    OptNote(d, "Click a color to change it. Player Color: each owner's own (the game's 12).")
+    d.reset := (*) => (healthBars.reset("colours"), BarColoursDialog())
     Wc3DialogShow(d)
     return g
 }
@@ -701,8 +869,7 @@ Wc3ShowVersion(ver, *) {
 ; opening the page: the running game's version, if one runs
 Wc3PageOpened() {
     global wc3Ver
-    if (r := Wc3RunningVer()) != "" && r != wc3Ver
-        wc3Ver := r, SetIni(r, "Wc3", "view")
+    ; (1.28f's side only for now: the running game no longer picks the side)
     RefreshWc3()
 }
 Wc3Switch(f, *) {
@@ -730,12 +897,6 @@ Wc3SetSelected(b, on) {
     b.Opt("+Background" bg " +c" (on ? C.accent : C.muted)), b.Redraw()
     if boxes.Has(b.Hwnd)
         boxes[b.Hwnd].Fill := bg
-}
-Wc3VerLine() {
-    global wc3Ver
-    r := Wc3RunningVer()
-    return r = "" ? "No game running" : r = wc3Ver ? "● " Wc3VerBadge(r) " is running"
-        : "● " Wc3VerBadge(r) " is running (this is the " Wc3VerBadge(wc3Ver) " side)"
 }
 
 ; move a card (its box, texts, switch, Options and their boxes) to x, y (window units)
@@ -765,15 +926,12 @@ Wc3Short(s) => (p := InStr(s, " (")) ? SubStr(s, 1, p - 1) : s
 
 RefreshWc3() {
     global wc3Tab, wc3TabBtns, wc3Cards, wc3ModuleBtn, wc3ModuleText, wc3Planned, gameModule, currentPage
-    global wc3Ver, wc3VerBtns, wc3VerText, wc3ModuleRow, wc3PageNo, wc3PagerCtls, wc3PagerText, H, wc3HoverCard
+    global wc3Ver, wc3ModuleRow, wc3PageNo, wc3PagerCtls, wc3PagerText, H, wc3HoverCard
     ; only on its own page: it shows its cards, and called from elsewhere (a window that
     ; closed over another page) it drew them over that page
     if currentPage != "wc3"
         return SetTimer(Wc3Tick, 0)
     Freeze()
-    for ver, b in wc3VerBtns
-        Wc3SetSelected(b, ver = wc3Ver)
-    SetIf(wc3VerText, Wc3VerLine())
     for tab, b in wc3TabBtns
         Wc3SetSelected(b, tab = wc3Tab)
     ; the game module row: 1.28f only
@@ -781,9 +939,9 @@ RefreshWc3() {
     for c in wc3ModuleRow
         SetShown(c, withModule)
     Wc3SetSwitch(wc3ModuleBtn, gameModule.enabled)
-    SetIf(wc3ModuleText, gameModule.statusText())
+    SetIf(wc3ModuleText, "Game module: " gameModule.statusText())
     wc3TabBtns[Wc3Tabs()[1][1]].GetPos(&tx, &ty, , &th)
-    topY := ty + th + (withModule ? 44 : 12)        ; under the module row, or right under the tabs
+    topY := ty + th + 12                            ; right under the tabs
     hintY := H - 40                                 ; the bottom line
     ; the tab's cards on this version, two a row, in pages of as many rows as fit
     inTab := 0
@@ -830,11 +988,10 @@ RefreshWc3() {
 }
 ; once a second: just the status lines and switches (no repaint of the rest)
 Wc3Tick() {
-    global currentPage, mainGui, wc3Tab, wc3Cards, wc3ModuleBtn, wc3ModuleText, gameModule, wc3Ver, wc3VerText, wc3HoverCard
+    global currentPage, mainGui, wc3Tab, wc3Cards, wc3ModuleBtn, wc3ModuleText, gameModule, wc3Ver, wc3HoverCard
     if currentPage != "wc3" || !DllCall("IsWindowVisible", "ptr", mainGui.Hwnd)
         return SetTimer(Wc3Tick, 0)
-    SetIf(wc3VerText, Wc3VerLine())
-    SetIf(wc3ModuleText, gameModule.statusText())
+    SetIf(wc3ModuleText, "Game module: " gameModule.statusText())
     if (wc3ModuleBtn.Text = "On") != !!gameModule.enabled
         Wc3SetSwitch(wc3ModuleBtn, gameModule.enabled)
     for card in wc3Cards

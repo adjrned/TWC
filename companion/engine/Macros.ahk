@@ -148,9 +148,13 @@ class MacrosEngine {
     }
 
     sendLines(lines) {
-        for line in lines
-            if line != ""
-                wc3Chat(line)
+        try {
+            for line in lines
+                if line != ""
+                    wc3Chat(line)
+        } catch ChatStopped as e {
+            Push("toast", { kind: "error", msg: "Macro stopped: " e.Message })
+        }
     }
 
     refresh() {

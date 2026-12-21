@@ -76,7 +76,6 @@ TwcModuleRun() {
         "colours", [(*) => healthBars.colourStatus(), "by owner"],
         "numbers", [(*) => healthBars.numberStatus(), "(12 now)"],
         "mana", [(*) => healthBars.manaStatus(), "(5 now)"],
-        "portrait", [(*) => healthBars.portraitStatus(), "regen next to"],
         "cooldowns", [(*) => timersHud.cooldownStatus(), "drawn on the command card and items"],
         "allies", [(*) => timersHud.alliesStatus(), "On · allies'"],
         "pings", [(*) => timersHud.pingStatus(), "On · Alt + click in the game"],
@@ -90,7 +89,7 @@ TwcModuleRun() {
         "fastMenu", [(*) => gameDisplay.fastMenuStatus(), "the menus switch at once"],
         "unitNames", [(*) => gameDisplay.unitNamesStatus(), "no name over the unit under the mouse"],
         "countdown", [(*) => gameDisplay.countdownStatus(), "start 0 s after Start Game (the game's own: 6 s)"],
-        "buffBar", [(*) => gameDisplay.buffBarStatus(), "On · x1.5 (in the widescreen UI's layout)"])
+        "buffBar", [(*) => gameDisplay.buffBarStatus(), "On · x1.5 (with Wide UI)"])
     for name, w in want {
         st := w[1]()
         TwcCheck(InStr(st, w[2]), name ": " st)
@@ -98,7 +97,8 @@ TwcModuleRun() {
     healthBars.push(), gameDisplay.push(), timersHud.pushGame()
     v := twcShmBuf.Ptr
     TwcCheck(NumGet(v, Shm.itOn, "uint") = 3, "pushed itOn: cooldowns (1) and buffs (2)")
-    for f in ["hnOn", "mbOn", "prOn", "hbOn", "hcOn", "wsOn", "fpsOn", "latOn", "ulOn", "ttOn", "fmOn", "csOn", "alOn", "pingOn", "utOn"]
+    TwcCheck(NumGet(v, Shm.prOn, "uint") = 0, "the portrait's regen: taken out, always pushed off")
+    for f in ["hnOn", "mbOn", "hbOn", "hcOn", "wsOn", "fpsOn", "latOn", "ulOn", "ttOn", "fmOn", "csOn", "alOn", "pingOn", "utOn"]
         TwcCheck(NumGet(v, Shm.%f%, "uint") = (f = "ulOn" ? 3 : 1), "pushed " f)    ; ulOn 3: the buff bar raised by default
     TwcCheck(NumGet(v, Shm.uiHide, "uint") = 0x3D && NumGet(v, Shm.fpsLimit, "uint") = 200 && NumGet(v, Shm.latMs, "uint") = 50
         && Abs(NumGet(v, Shm.mbHeight, "float") - 0.75) < 0.001 && Abs(NumGet(v, Shm.hbHeight, "float") - 1.5) < 0.001, "pushed values: what the UI hides, FPS limit, latency, mana and bar height")
@@ -163,6 +163,21 @@ TwcModuleRun() {
     bnetLogin.setGame("TWRPG 1.0"), sb3 := sideGame.Value
     TwcCheck(sb1 = "TWRPG 1.0" && sb2 = "rr " && g2 = "rr" && sb3 = "TWRPG 1.0" && StrGet(v + Shm.blGame, 32, "UTF-8") = "TWRPG 1.0",
         "sidebar Join game: shows the Options' name (" sb1 "), typing 'rr ' keeps the space (saved 'rr'), a name set elsewhere shows there")
+    ; straight into the lobby (layout 51): the tries pushed (s -> ms, min -> ms), the status for a try and the lobby
+    NumPut("uint", 51, v, Shm.layout), bnetLogin.setRetry(4), bnetLogin.setRetryFor(2)
+    r1 := NumGet(v, Shm.blRetry, "uint"), r2 := NumGet(v, Shm.blRetryFor, "uint")
+    NumPut("uint", 16, v, Shm.blScreen), NumPut("uint", 9, v, Shm.blState), NumPut("uint", 2, v, Shm.blTries)
+    StrPut("Unable to join game.", v + Shm.blWhy, 96, "UTF-8")
+    st9 := bnetLogin.statusText()
+    NumPut("uint", 10, v, Shm.blState), NumPut("uint", 14200, v, Shm.blT + 28), st10 := bnetLogin.statusText()
+    TwcCheck(r1 = 4000 && r2 = 120000 && InStr(st9, "TWRPG 1.0 isn't there yet: trying again (2 tries)") && InStr(st10, "in the lobby 14.2 s after the game started (2 tries)"),
+        "into the lobby: tries every 4 s for 2 min pushed (" r1 ", " r2 "); '" st9 "' / '" st10 "'")
+    ; the menus' cover is gone (1.4.0-beta.9): a layout 54 module isn't asked for it
+    NumPut("uint", 54, v, Shm.layout), NumPut("uint", 2, v, Shm.blState), NumPut("uint", 0, v, Shm.lcOn)
+    bnetLogin.tick(), lc := NumGet(v, Shm.lcOn, "uint")
+    TwcCheck(lc = 0, "the menus' cover removed: the switch never pushed (" lc ")")
+    NumPut("uint", 51, v, Shm.layout)
+    bnetLogin.setRetry(3), bnetLogin.setRetryFor(10), NumPut("uint", 3, v, Shm.blState), NumPut("uint", 32, v, Shm.layout)
     ; W3L: found in the game's folders (or their parent) and remembered; never started here
     w3dir := A_Temp "\twc-check-w3l", DirCreate(w3dir "\Game"), FileOpen(w3dir "\w3l.exe", "w").Close()
     loader.DefineProp("installDirs", { call: (*) => [w3dir "\Game"] })
@@ -172,9 +187,73 @@ TwcModuleRun() {
     st2 := bnetLogin.w3lStatus(), SetIni("", "Battle.net", "w3l")
     TwcCheck(found = w3dir "\w3l.exe" && auto && p1 = found && st1 = "found automatically" && InStr(st2, "not there any more") && InStr(bnetLogin.w3lStatus(), "not set"),
         "W3L: Auto-detect finds it next to the game's folder and saves it (" st1 "); gone: '" st2 "'")
+    ; Bring Game to Front (WFE's Loading Notification): a game UI after 5 s without one, the game in the background:
+    ; brought forward once; not when off, not for a brief gap, not at the first look (the companion starting mid-game)
+    fronts := 0, keepFront := gameDisplay.frontFn, gameDisplay.frontFn := (*) => fronts++, gameDisplay.frontReset := 1
+    gameDisplay.setToFront(1), NumPut("uint", 1, v, Shm.qcState), f0 := gameDisplay.frontWatch()
+    NumPut("uint", 0, v, Shm.qcState), gameDisplay.frontWatch(), NumPut("uint", 1, v, Shm.qcState), f1 := gameDisplay.frontWatch()
+    NumPut("uint", 0, v, Shm.qcState), gameDisplay.frontWatch(), Sleep(5100), NumPut("uint", 1, v, Shm.qcState), f2 := gameDisplay.frontWatch(), f3 := gameDisplay.frontWatch()
+    gameDisplay.setToFront(0), NumPut("uint", 0, v, Shm.qcState), gameDisplay.frontWatch(), Sleep(5100), NumPut("uint", 1, v, Shm.qcState), f4 := gameDisplay.frontWatch()
+    gameDisplay.frontFn := keepFront
+    ; (the real one is called as f(): it must take no arguments; the bare static method needed 'this' and threw, a user's report)
+    TwcCheck(keepFront.MinParams = 0, "bring to front: the real call takes no arguments (MinParams " keepFront.MinParams ")")
+    TwcCheck(!f0 && !f1 && f2 && !f3 && !f4 && fronts = 1, "bring to front: once for a game after 5 s out (" f0 f1 f2 f3 f4 ", " fronts "); not at the first look, a brief gap or when off")
+    ; Buff Timers / CD Timers: each its own look; each card's Reset to default puts back only its own (and leaves the allies' option alone)
+    keepAllies := timersHud.allies
+    timersHud.setCdSize(1.4), timersHud.setBfSize(0.8), timersHud.setCdGold(9), lk1 := timersHud.cdSize = 1.4 && timersHud.bfSize = 0.8 && timersHud.bfGold = 5
+    timersHud.resetLook("buffs"), lk2 := timersHud.bfSize = 1 && timersHud.cdSize = 1.4
+    timersHud.resetLook("cds"), lk3 := timersHud.cdSize = 1 && timersHud.cdGold = 5 && timersHud.allies = keepAllies
+    TwcCheck(lk1 && lk2 && lk3, "Buff / CD Timers: sizes apart; each card's Reset to default: only its own, allies left as they were")
+    ; Pings' Text: full as the module's, short, custom ({unit} {name} {status}); every cooldown short; stats as they are
+    pf := (l, st, f := "") => TimerHud.PingText(l, st, f)
+    p1 := pf("Paladin >> Holy Light | Cooldown: 8", "short") = "Holy Light: 8s" && pf("Paladin >> Holy Light | Ready!", "short") = "Holy Light: ready"
+    p2 := pf("Paladin >> Holy Light | Not enough mana! 8", "short") = "Holy Light: no mana (8s)" && pf("Paladin >> Inner Fire | 12 s left", "short") = "Inner Fire: 12s left"
+    p3 := pf("Paladin >> On cooldown: Holy Light 8, Potion 1:35", "short") = "On CD: Holy Light 8s, Potion 1:35" && pf("Paladin >> Nothing on cooldown", "short") = "Nothing on CD"
+    p4 := pf("Paladin >> Holy Light | Cooldown: 8", "custom", "{name} in {status} ({unit})") = "Holy Light in Cooldown: 8 (Paladin)" && pf("Paladin >> Holy Light | Ready!", "full") = "Paladin >> Holy Light | Ready!"
+    p5 := pf("Paladin >> HP 500 / 800", "short") = "HP 500 / 800"
+    TwcCheck(p1 && p2 && p3 && p4 && p5, "ping text: short, custom and full (" p1 p2 p3 p4 p5 ")")
+    ; Ping by Key: Ctrl + each slot's key (yours, else the game's), and the every-cooldown key; off: none
+    keepKeys := timersHud.pingKeys, keepAll := timersHud.pingAllKey
+    timersHud.setPingKeys(1), timersHud.setPingAllKey("F7"), n1 := timersHud.pingKeysReg.Length, hasQ := false, hasAll := false
+    for k in timersHud.pingKeysReg
+        hasQ |= k = "$^Q", hasAll |= k = "$F7"
+    timersHud.setPingKeys(0), timersHud.setPingAllKey(""), n2 := timersHud.pingKeysReg.Length
+    timersHud.setPingKeys(keepKeys), timersHud.setPingAllKey(keepAll)
+    TwcCheck(n1 >= 13 && hasQ && hasAll && n2 = 0, "ping keys: " n1 " set (Ctrl + Q among them, F7 for every cooldown); off: " n2)
+    ; W3L's launch arguments (WFE's Launch Arguments): one line, trimmed
+    bnetLogin.setW3lArgs("  -window`r`n-nativefullscr "), a1 := bnetLogin.w3lArgs, bnetLogin.setW3lArgs("")
+    TwcCheck(a1 = "-window -nativefullscr" && bnetLogin.w3lArgs = "", "W3L arguments: kept on one line, trimmed ('" a1 "')")
+    ; the slim cursor and the inventory cover (layout 46): not pushed to an older module; pushed, their lines
+    gameDisplay.setSlimCursor(1), gameDisplay.setCoverOff(1), c0 := NumGet(v, Shm.csrOn, "uint") + NumGet(v, Shm.icOn, "uint"), w0 := gameDisplay.slimCursorStatus()
+    NumPut("uint", 46, v, Shm.layout), gameDisplay.push()
+    c1 := NumGet(v, Shm.csrOn, "uint") = 1 && NumGet(v, Shm.icOn, "uint") = 1
+    NumPut("uint", 1, v, Shm.csrState), NumPut("uint", 1, v, Shm.icState)
+    w1 := gameDisplay.slimCursorStatus(), h1 := gameDisplay.hideStatus()
+    gameDisplay.setHideUi(0), h2 := gameDisplay.hideStatus(), gameDisplay.setHideUi(1)
+    gameDisplay.setSlimCursor(0), gameDisplay.setCoverOff(0), c2 := NumGet(v, Shm.csrOn, "uint") + NumGet(v, Shm.icOn, "uint")
+    NumPut("uint", 32, v, Shm.layout)
+    TwcCheck(c0 = 0 && InStr(w0, "older module") && c1 && w1 = "On · the cursor isn't stretched" && InStr(h1, "· the inventory cover removed") && h2 = "Off · the inventory cover removed" && c2 = 0
+        && InStr(gameDisplay.hideStatus(), "time of day, minimap") && !InStr(gameDisplay.hideStatus(), "cover"), "slim cursor / inventory cover: not to an older module (" w0 "); pushed: '" w1 "', '" h1 "', switch off: '" h2 "'; off: 0")
+    ; several accounts (2026-11-01): each its own password; the picked one is handed over at the login screen;
+    ; removing one takes its password and picks the other; the old single entry moves to the account's own
+    a1 := bnetLogin.setAccount("AltOne"), hasAlt0 := bnetLogin.hasPassword(), bnetLogin.setPassword("alt-pw")
+    hasRuzai := bnetLogin.hasPassword("Ruzai"), list1 := Join("|", bnetLogin.accounts()*)
+    NumPut("int", 0, v, Shm.blSeq), NumPut("int", 0, v, Shm.blDone), NumPut("uint", 2, v, Shm.blState), bnetLogin.answered := 0, bnetLogin.tick()
+    accA := StrGet(v + Shm.blAccount, 32, "UTF-8"), pwA := StrGet(v + Shm.blPassword, 64, "UTF-8")
+    NumPut("int", 1, v, Shm.blDone), NumPut("uint", 3, v, Shm.blState)
+    rm := bnetLogin.removeAccount("AltOne"), afterRm := bnetLogin.account, altGone := !bnetLogin.hasPassword("AltOne")
+    TwcCheck(a1 = "AltOne" && !hasAlt0 && hasRuzai && list1 = "Ruzai|AltOne" && accA = "AltOne" && pwA = "alt-pw" && rm && afterRm = "Ruzai" && altGone,
+        "accounts: " list1 "; AltOne picked: its own password handed over (" accA "); removed: its password gone, Ruzai picked again")
+    BattleNetLoginEngine.CredWrite(BattleNetLoginEngine.TARGET, "old-pw", "Mig"), SetIni("Mig", bnetLogin.section, "account")
+    bnetLogin.migrate(), buf := Buffer(64, 0), nm := BattleNetLoginEngine.CredRead(bnetLogin.target("Mig"), buf, 64), mig := nm > 0 ? StrGet(buf, nm, "UTF-8") : ""
+    oldGone := !BattleNetLoginEngine.CredHas(BattleNetLoginEngine.TARGET)
+    bnetLogin.removeAccount("Mig"), bnetLogin.setAccount("Ruzai")
+    TwcCheck(mig = "old-pw" && oldGone && !BattleNetLoginEngine.CredHas(bnetLogin.target("Mig")), "the old single password moved to the account's own entry ('" mig "'), the old entry gone")
     gone := bnetLogin.setPassword("") && !bnetLogin.hasPassword()
     TwcCheck(gone && InStr(bnetLogin.statusText(), "set your account and password"), "the password forgotten (Credential Manager entry removed): " bnetLogin.statusText())
     bnetLogin.setEnabled(0), BattleNetLoginEngine.TARGET := "TW Companion/Battle.net"
+    for k in ["account", "accounts"]                ; (the checks' ini: no account left for the next start)
+        try IniDelete(iniFile, bnetLogin.section, k)
     ; the bigger buff bar (layout 23): x1.5 by default, typed values clamped to 1-2, 0 when off
     k1 := NumGet(v, Shm.bbScale, "float"), ok := gameDisplay.setBuffBarScale("2.5") && !gameDisplay.setBuffBarScale("big")
     k2 := NumGet(v, Shm.bbScale, "float"), gameDisplay.setBuffBar(0), k3 := NumGet(v, Shm.bbScale, "float")
@@ -196,25 +275,12 @@ TwcModuleRun() {
         "two pings 130 ms apart (and one click seen twice): both said, in order (" said.Length ", " quick " ms; no wait for Alt)")
     rows := ModuleCheckRows(ModuleCheckLog())
     TwcCheck(rows.Length >= 20, "Module check rows: " rows.Length)
-    ; the lines 1.28f's portrait fallback logs (call sites instead of the vtable): not a refusal, then working
     row(rows, name) {
         for r in rows
             if r.name = name
                 return r
         return { mark: "?", detail: "no row" }
     }
-    pr := ["2026-10-25 22:30:22.504  portrait: the update +40D0E0 isn't in the first 128 entries of vtable +AB05B4"
-        , "2026-10-25 22:30:22.590    called directly at +40C2A1 (call)"
-        , "2026-10-25 22:30:22.591  portrait: the update will be wrapped at its 1 call sites (on the game thread)"]
-    r := row(ModuleCheckRows(pr), "Portrait regen")
-    TwcCheck(r.mark = "·", "portrait, call sites found, not wrapped yet: " r.mark " " r.detail)
-    pr.Push("2026-10-25 22:30:22.700  portrait: on (its update +40D0E0 is wrapped at 1 call sites)"
-        , "2026-10-25 22:30:22.800  portrait: the first update wrapped (portrait 2EA90088, unit 1E000000, lines +240 3BFA0088 / +244 3BFA0188)")
-    r := row(ModuleCheckRows(pr), "Portrait regen")
-    TwcCheck(r.mark = "✓", "portrait through its call sites: " r.mark " " r.detail)
-    pr.Push("2026-10-25 22:31:00.000  portrait: the call at +40C2A1 was changed by someone else: stopping")
-    r := row(ModuleCheckRows(pr), "Portrait regen")
-    TwcCheck(r.mark = "✗", "portrait, a call site changed: " r.mark " " r.detail)
     ; bar size: sized in the bar's update, so a pass may never log "pass resized": the first size line is the sign
     r := row(ModuleCheckRows(["2026-10-26 10:00:00.000  health bars: the game's own size is 0.00400 high, 0.03000 wide (UI units; the width is the first unit's)"]), "Health bar size")
     TwcCheck(r.mark = "✓", "bar size from its first size line: " r.mark " " r.detail)
@@ -245,6 +311,16 @@ TwcModuleRun() {
     k1 := NumGet(v, Shm.qkVk + 8, "uchar") = 0x51 && NumGet(v, Shm.qkVk + 12, "uchar") = 0x67 && NumGet(v, Shm.qkVk + 13, "uchar") = 0 && NumGet(v, Shm.qkOn, "uint") = 1
     r1 := gameModule.keyCastReady(), NumPut("uint", 1, v, Shm.qkState), r2 := gameModule.keyCastReady()
     remap.pushKeys(), k2 := NumGet(v, Shm.qkOn, "uint")         ; not in a game here: off
+    ; sub menu keys (layout 45): an older module's memory left alone; then the defaults (Q W E R, the top row), one changed, off
+    gameModule.pushKeys([], false, [0x51, 0, 0, 0x52]), s0 := NumGet(v, Shm.qkSubVk, "uchar")
+    NumPut("uint", 45, v, Shm.layout)
+    remap.registerAll()
+    s1 := NumGet(v, Shm.qkSubVk, "uchar") = 0x51 && NumGet(v, Shm.qkSubVk + 3, "uchar") = 0x52 && NumGet(v, Shm.qkSubVk + 4, "uchar") = 0
+    s2 := remap.setSub(4, "t") && NumGet(v, Shm.qkSubVk + 3, "uchar") = 0x54 && !remap.setSub(5, "notakey") && Ini("Remap", "sub5", "") = ""
+    remap.setSub(0, false), s3 := NumGet(v, Shm.qkSubVk, "uchar") = 0 && NumGet(v, Shm.qkSubVk + 3, "uchar") = 0
+    remap.setSub(0, true), remap.setSub(4, "R")
+    NumPut("uint", 32, v, Shm.layout)
+    TwcCheck(s0 = 0 && s1 && s2 && s3 && remap.subKeys()[4] = "R", "sub menu keys: not written to an older module; Q W E R on the top row by default, T for slot 4, 'notakey' refused, off: none")
     ; a quickcast key with the module's keys ready: the key goes out first, once (not held), through sendFn (no real keys)
     NumPut("uint", 1, v, Shm.qkState)
     sent := [], keepSend := remap.sendFn, remap.sendFn := (t) => sent.Push(t)
@@ -257,6 +333,20 @@ TwcModuleRun() {
         "a quickcast key, the module's keys ready: sent once at once (" (sent.Length ? sent[1] : "nothing") ")" (err != "" ? " error: " err : ""))
     NumPut("uint", 0, v, Shm.qkState)
     TwcCheck(k1 && !r1 && r2 && k2 = 0, "quickcast keys: Q / W / Numpad 7 pushed and on; ready only once the module says so; off outside a game")
+    ; a map's dialog (layout 49): never read from an older module; up: remaps and macros stand aside; gone: back
+    NumPut("uint", 2, v, Shm.dialogState), d0 := gameModule.dialogState()
+    NumPut("uint", 49, v, Shm.layout), d1 := gameModule.dialogState(), DialogPoll(), d2 := inDialog
+    NumPut("uint", 1, v, Shm.dialogState), DialogPoll(), d3 := !inDialog
+    NumPut("uint", 0, v, Shm.dialogState), NumPut("uint", 32, v, Shm.layout)
+    TwcCheck(d0 = 0 && d1 = 2 && d2 && d3, "a map's dialog: not from an older module; up: remaps stand aside; gone: back (" d0 d1 d2 d3 ")")
+    ; in a game, as the module sees the game UI (a user's report: remaps off now and then from the screen's menu bar check)
+    keepQs := NumGet(v, Shm.qcState, "uint")
+    NumPut("uint", 1, v, Shm.qcState), g1 := gameModule.inGameNow()
+    NumPut("uint", 0, v, Shm.qcState), g0 := gameModule.inGameNow()
+    NumPut("uint", 2, v, Shm.qcState), g2 := gameModule.inGameNow()
+    NumPut("uint", 1, v, Shm.qcState), NumPut("uint", 26, v, Shm.layout), gOld := gameModule.inGameNow(), NumPut("uint", 32, v, Shm.layout)
+    NumPut("uint", keepQs, v, Shm.qcState)
+    TwcCheck(g1 = 1 && g0 = 0 && g2 = -1 && gOld = -1, "in a game from the module: its game UI 1, none 0, between games -1, an older module -1 (" g1 g0 g2 gOld ")")
     ; quickcast's state and counts (layout 27): the Module check row, and why it isn't ready
     NumPut("uint", 1, v, Shm.qcState), NumPut("uint", 40, v, Shm.qcAsked), NumPut("uint", 30, v, Shm.qcClicked), NumPut("uint", 6, v, Shm.qcNoTarget)
     NumPut("uint", 1, v, Shm.qcNotFront), NumPut("uint", 3, v, Shm.qcCancelled)
@@ -287,6 +377,10 @@ TwcModuleRun() {
     gameModule.setEnabled(false), RefreshWc3(), gameModule.setEnabled(true), RefreshWc3()
     TwcCheck(true, "the game module's own switch")
     TwcModuleBuffTimers()
+    TwcModuleNumbers()
+    TwcModuleManaColour()
+    ; not 1.28 (here AutoHotkey's own window: its exe is version 2.x): never injected
+    TwcCheck(!GameModuleEngine.Is128(A_ScriptHwnd) && FileGetVersion(A_AhkPath) != "", "a game window whose Game.dll / exe isn't 1.28.x: never injected (" FileGetVersion(A_AhkPath) ")")
     TwcModuleSwap()
     fake.Destroy()
     TwcCheckDone()
@@ -305,6 +399,78 @@ TwcModuleBuffTimers() {
     TwcCheck(n1 = 1 && id1 = "B04Q" && l1 = 10 && kept = 12 && NumGet(v, Shm.btKnownN, "uint") = 2,
         "buff timers kept: the ini's B04Q 10 s handed to the module; B0NW 12 s it learned, saved and handed back (" n1 " / " kept " / " NumGet(v, Shm.btKnownN, "uint") ")")
 }
+; the health numbers' look (layout 43): whose bars and the colour, through the real HealthBarsEngine.push over a
+; stand-in memory of that layout
+TwcModuleNumbers() {
+    global healthBars
+    mem := Buffer(Shm.size, 0)
+    NumPut("uint", 0x54574331, mem, Shm.magic), NumPut("uint", 43, mem, Shm.layout)
+    fake := { base: GameModuleEngine.Prototype, enabled: 1 }
+    fake.DefineProp("live", { call: (*) => mem.Ptr })
+    keep := healthBars.gm, healthBars.gm := fake
+    err := ""
+    try {
+        for k in ["numYours", "numAllies", "numEnemies", "numNeutral", "numberColour", "numberCustom"]
+            try IniDelete(iniFile, healthBars.section, k)
+        healthBars.push()
+        w0 := NumGet(mem, Shm.hnWho, "uint"), c0 := NumGet(mem, Shm.hnColour, "uint")
+        healthBars.setNumberShows("numYours", false), healthBars.setNumberShows("numAllies", false)
+        healthBars.setNumberColour("custom"), healthBars.setNumberCustom("12AB34")
+        w1 := NumGet(mem, Shm.hnWho, "uint"), c1 := NumGet(mem, Shm.hnColour, "uint"), cu := NumGet(mem, Shm.hnCustom, "uint")
+        healthBars.setNumberShows("numEnemies", false), healthBars.setNumberShows("numNeutral", false)
+        w2 := NumGet(mem, Shm.hnWho, "uint")
+        healthBars.setNumberMode(2), m2 := NumGet(mem, Shm.hnMode, "uint"), healthBars.setNumberMode(3), m3 := NumGet(mem, Shm.hnMode, "uint")
+        healthBars.setNumberMode(1), m1 := NumGet(mem, Shm.hnMode, "uint")
+        healthBars.setNumberColour("white"), cw := healthBars.numberColour
+        ; Reset to default: the sizes alone, the colours alone, then the whole card
+        healthBars.setSize("height", 3), healthBars.setColour("yours", "123456"), healthBars.setNumbers(1)
+        healthBars.reset("sizes"), r1 := healthBars.height = 1.5 && healthBars.colour("yours") = "123456"
+        healthBars.reset("colours"), r2 := healthBars.colour("yours") = "00FF00" && healthBars.numbers = 1
+        healthBars.reset(), r3 := healthBars.numbers = 0
+    } catch as e
+        err := e.Message
+    for k in ["numYours", "numAllies", "numEnemies", "numNeutral", "numberColour", "numberCustom"]
+        try IniDelete(iniFile, healthBars.section, k)
+    healthBars.gm := keep
+    TwcCheck(err = "" && w0 = 15 && c0 = 1 && w1 = 12 && c1 = 3 && cu = 0x12AB34 && w2 = 0x80000000 && m2 = 3 && m3 = 2 && m1 = 0 && cw = "health" && r1 && r2 && r3,
+        "health numbers to the module: all and Dynamic by default; Enemies (creeps with them) only, a custom colour 12AB34; none on isn't 'all'; Truncated = mode 3, Percent 2, Total 0; the old White reads as Dynamic; Reset to default: sizes, colours, all (" r1 r2 r3 ")" (err != "" ? " (error: " err ")" : ""))
+}
+; the mana bars' colour (layout 50, WFE's "Mana Bar:"): the module's blue by default, a picked one sent; not to an older module
+TwcModuleManaColour() {
+    global healthBars
+    mem := Buffer(Shm.size, 0)
+    NumPut("uint", 0x54574331, mem, Shm.magic), NumPut("uint", 50, mem, Shm.layout)
+    fake := { base: GameModuleEngine.Prototype, enabled: 1 }
+    fake.DefineProp("live", { call: (*) => mem.Ptr })
+    keep := healthBars.gm, healthBars.gm := fake
+    err := ""
+    try {
+        try IniDelete(iniFile, healthBars.section, "manaColour")
+        healthBars.push(), c0 := NumGet(mem, Shm.mbColour, "uint")
+        healthBars.setManaColour("A020F0"), c1 := NumGet(mem, Shm.mbColour, "uint")
+        NumPut("uint", 0, mem, Shm.mbColour), NumPut("uint", 49, mem, Shm.layout), healthBars.push(), old := NumGet(mem, Shm.mbColour, "uint")
+        healthBars.reset(), c2 := healthBars.manaColour
+    } catch as e
+        err := e.Message
+    try IniDelete(iniFile, healthBars.section, "manaColour")
+    healthBars.gm := keep
+    TwcCheck(err = "" && c0 = 0xFF2060FF && c1 = 0xFFA020F0 && old = 0 && c2 = "2060FF",
+        "mana bar colour to the module: the blue 2060FF by default, a picked one (A020F0) sent; none to a layout-49 module; Reset to default: the blue again" (err != "" ? " (error: " err ")" : ""))
+    ; the health numbers' size (layout 53): x1 by default, a typed one kept within 0.75-2, none to an older module
+    healthBars.gm := fake, err := ""
+    try {
+        try IniDelete(iniFile, healthBars.section, "numberSize")
+        NumPut("uint", 53, mem, Shm.layout), healthBars.push(), s0 := NumGet(mem, Shm.hnSize, "float")
+        healthBars.setSize("numberSize", 1.6), s1 := NumGet(mem, Shm.hnSize, "float")
+        healthBars.setSize("numberSize", 9), s2 := NumGet(mem, Shm.hnSize, "float")
+        NumPut("float", 0, mem, Shm.hnSize), NumPut("uint", 52, mem, Shm.layout), healthBars.push(), s3 := NumGet(mem, Shm.hnSize, "float")
+    } catch as e
+        err := e.Message
+    try IniDelete(iniFile, healthBars.section, "numberSize")
+    healthBars.gm := keep
+    TwcCheck(err = "" && s0 = 1 && Abs(s1 - 1.6) < 1e-6 && s2 = 2 && s3 = 0,
+        "health number size to the module: x1 by default, 1.6 typed, 9 kept at 2, none to a layout-52 module" (err != "" ? " (error: " err ")" : ""))
+}
 ; swapping the module live: the copy the game loads, and the hand-over (no game, no injector)
 TwcModuleSwap() {
     tmp := A_Temp "\twc-swapcheck"
@@ -318,6 +484,17 @@ TwcModuleSwap() {
     copy := gm2.loadCopy()
     TwcCheck(st && copy = tmp "\twc-game." Format("{:08x}", st) ".dll" && FileExist(copy) && !FileExist(tmp "\twc-game.deadbeef.dll"),
         "the game loads a stamped copy (" SubStr(copy, StrLen(tmp) + 2) "), an old copy not in use goes")
+    ; a local build: used only while it's at least as new as the shipped one (a user's report: a Nov 4 local build kept loading)
+    stampAs(path, t) {
+        f := FileOpen(path, "rw"), f.Pos := 0x3C, pe := f.ReadUInt(), f.Pos := pe + 8, f.WriteUInt(t), f.Close()
+    }
+    FileCopy(tmp "\twc-game.dll", tmp "\twc-game-local.dll"), stampAs(tmp "\twc-game-local.dll", st - 86400)
+    old := gm2.dllFile, stale := gm2.localStale
+    stampAs(tmp "\twc-game-local.dll", st + 60)
+    newer := gm2.dllFile, staleAfter := gm2.localStale
+    FileDelete(tmp "\twc-game-local.dll")
+    TwcCheck(old = tmp "\twc-game.dll" && stale = tmp "\twc-game-local.dll" && newer = tmp "\twc-game-local.dll" && staleAfter = "",
+        "a local build older than the shipped module: the shipped one is loaded (said once); a newer local build: it's loaded")
     ; the old module unloads (status 3): its view goes, then it's loaded again
     pid := DllCall("GetCurrentProcessId")
     h := DllCall("CreateFileMapping", "ptr", -1, "ptr", 0, "uint", 4, "uint", 0, "uint", Shm.size, "str", "Local\TWC_Game_" pid, "ptr")

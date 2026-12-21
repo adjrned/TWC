@@ -95,6 +95,11 @@ static void *__fastcall FakeGetUi(int, int) { return fakeUi; }
 int main() {
     strcpy_s(g_logPath, "frames.log"); DeleteFileA("frames.log");
     static Shared sh; g_shared = &sh;
+    {
+        char b[16], c[16], d2[16], e2[16], f2[16];
+        NumberText(3, 13000, 20000, b, 16); NumberText(3, 1599, 2000, c, 16); NumberText(3, 2340000, 3e6f, d2, 16); NumberText(3, 999, 1000, e2, 16); NumberText(3, 10999, 20000, f2, 16);
+        CHECK(!strcmp(b, "13k") && !strcmp(c, "1.5k") && !strcmp(d2, "2.3M") && !strcmp(e2, "999") && !strcmp(f2, "10k"), "truncated numbers: %s %s %s %s %s (13k 1.5k 2.3M 999 10k)", b, c, d2, e2, f2);
+    }
     img = (BYTE *)VirtualAlloc(nullptr, 0x1000000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     g_base = img; g_imageSize = 0x1000000;
     Stub(RVA_TEXT_CTOR, FakeTextCtor); Stub(RVA_TEXT_FLAGS, FakeFlags); Stub(RVA_TEXT_SET, FakeSetText);
@@ -168,9 +173,9 @@ int main() {
     CHECK(g_tCd[0].text[0x1e0] == 1 && texts == 36 && !strcmp(g_tCd[0].shown, "2"), "cooling down again: the same frames shown");
     // the cooldowns' look (layout 20): gold near the end, a size, "Ready" in green when over
     sh.cdGold = 5; sh.cdLeft[0] = 4.2f; TimerFramesDraw(ui);
-    bool gold = *(DWORD *)(g_tCd[0].text + TEXT_COLOURS) == GOLD && *(DWORD *)(g_tCd[0].out[0] + TEXT_COLOURS) == BLACK;
+    bool gold = *(DWORD *)(g_tCd[0].text + TEXT_COLOURS) == WARN && *(DWORD *)(g_tCd[0].out[0] + TEXT_COLOURS) == BLACK;
     sh.cdLeft[0] = 8; TimerFramesDraw(ui);
-    CHECK(gold && *(DWORD *)(g_tCd[0].text + TEXT_COLOURS) == WHITE, "gold at 4.2 s with 'gold from 5 s', white again at 8 s; the outline black");
+    CHECK(gold && *(DWORD *)(g_tCd[0].text + TEXT_COLOURS) == WHITE, "red at 4.2 s with 'red from 5 s', white again at 8 s; the outline black");
     int fn0 = fonts, an0 = anchors;
     sh.cdSize = 1.5f; TimerFramesDraw(ui);
     CHECK(fonts >= fn0 + 9 && anchors >= an0 + 9 && fabsf(lastFontH - 0.021f) < 1e-5f && texts == 36, "size x1.5: %.4f, the outline anchored again further out, no new frames", lastFontH);
@@ -296,11 +301,11 @@ int main() {
     CHECK(g_tCd[0].text[0x1e0] == 0 && g_tBuff[2].text[0x1e0] == 1, "buffs only (bit 2): the cooldowns hidden");
     // the buffs' look (layout 22): gold near the end (bfGold), a size (bfSize), auras' seconds only with bfOpts 1
     sh.bfGold = 3, sh.buffLeft[2] = 2.4f; TimerFramesDraw(ui);
-    bool bgold = *(DWORD *)(g_tBuff[2].text + TEXT_COLOURS) == GOLD;
+    bool bgold = *(DWORD *)(g_tBuff[2].text + TEXT_COLOURS) == WARN;
     sh.buffLeft[2] = 6; TimerFramesDraw(ui);
     bool bwhite = *(DWORD *)(g_tBuff[2].text + TEXT_COLOURS) == WHITE;
     sh.cdGold = 30, sh.bfGold = 0, sh.buffLeft[2] = 2.4f; TimerFramesDraw(ui);
-    CHECK(bgold && bwhite && *(DWORD *)(g_tBuff[2].text + TEXT_COLOURS) == WHITE, "a buff gold at 2.4 s with 'gold from 3 s', white at 6 s; the cooldowns' setting leaves buffs alone");
+    CHECK(bgold && bwhite && *(DWORD *)(g_tBuff[2].text + TEXT_COLOURS) == WHITE, "a buff red at 2.4 s with 'red from 3 s', white at 6 s; the cooldowns' setting leaves buffs alone");
     sh.cdGold = 0, sh.bfSize = 1.5f; TimerFramesDraw(ui);
     CHECK(fabsf(lastFontH - 0.0195f) < 1e-5f && fabsf(g_tBuff[2].height - 0.0195f) < 1e-5f, "buff size x1.5: %.4f (0.013 x 1.5)", lastFontH);
     sh.bfSize = 0, sh.buffFlags[2] = 3; TimerFramesDraw(ui);
@@ -363,8 +368,27 @@ int main() {
         *(float *)(m0 + BAR_WIDTH), *(float *)(m0 + BAR_HEIGHT));
     sh.mbWidth = 0; sh.mbHeight = 0.75f; update(0);
     CHECK(*(float *)(m0 + BAR_WIDTH) == 0.05f, "width 0 (an older companion): the health bar's");
+    // its colour (layout 50, WFE's "Mana Bar:"): the companion's, 0 the module's own blue
+    *(BYTE **)(m0 + BAR_FILL) = fills[3], *(DWORD **)fills[3] = fillVt;
+    auto fillArgb = [&] { BYTE *f = fills[3]; return ((DWORD)f[0x68] << 24) | ((DWORD)f[0x6b] << 16) | ((DWORD)f[0x6a] << 8) | f[0x69]; };
+    sh.mbColour = 0; update(0);
+    DWORD blue = fillArgb();
+    sh.mbColour = 0xFF8000C0; update(0);
+    CHECK(blue == MANA_COLOUR && fillArgb() == 0xFF8000C0, "the mana bar's colour: the companion's (%08lX), none sent the module's own blue (%08lX)", fillArgb(), blue);
+    sh.mbColour = 0;
     sh.hnMode = 2; *(float *)(units[0] + UNIT_HP) = 125; update(0);
     CHECK(!strcmp((char *)e0->text + 0x100, "25%") && lastRatio == 0.5f, "percent mode: %s; mana ratio %.2f", (char *)e0->text + 0x100, lastRatio);
+    // the numbers' size (layout 53): x1.5 sets the font once (not again on the next update), the text kept; 0 or out of range: x1
+    int fs0 = fonts;
+    sh.hnSize = 1.5f; update(0);
+    float big = lastFontH; int fs1 = fonts;
+    update(0);
+    bool once = fonts == fs1 && fs1 == fs0 + 1;
+    sh.hnSize = 0; update(0);
+    float back = lastFontH;
+    sh.hnSize = 5; update(0);
+    CHECK(fabsf(big - NUM_TEXT * 1.5f) < 1e-6f && once && fabsf(back - NUM_TEXT) < 1e-6f && fonts == fs1 + 1 && !strcmp((char *)e0->text + 0x100, "25%"),
+          "number size x1.5: font %.4f, set once; 0: x1 (%.4f); x5 (out of range): x1, not set again; the text '%s'", big, back, (char *)e0->text + 0x100);
     ((BarFn)bv[BAR_HIDE / 4])(bars[0], 0);
     CHECK(*(DWORD *)(bars[0] + BAR_SHOWN) == 0 && *(DWORD *)(m0 + BAR_SHOWN) == 0 && e0->text[0x1e0] == 0, "the game hides the bar: its mana bar and number too");
     *(DWORD *)(bars[0] + BAR_SHOWN) = 1; update(0);

@@ -20,11 +20,15 @@ class RemapEngine {
     static NO_QC := Map(2, 1, 3, 1)        ; Stop and Hold never take a target
     registered := []
     holding := Map()            ; quickcast key -> held (cleared by its key-up hotkey)
+    spent := Map()              ; quickcast key -> its hold ended with it still down (cleared by its key-up hotkey)
+    lastNew := { key: "", at: 0 }  ; the last quickcast key pressed anew (not a repeat): its hold-repeat is the only one
+    pressAt := Map(), downAt := Map()   ; quickcast key -> when it was pressed, when it last came (its own repeat)
     sendFn := SendInput         ; how keyCastHeld sends (a check swaps it: never real keys)
     qcRecent := [], qcMissRun := 0      ; the last 10 quickcast hit delays (ms); misses in a row
     qcLate := 0                         ; the late-reticle watch running after a miss (lateWatch)
     qcTry := 0, qcStart := 0, qcBase := ""   ; the press being served: its try (1 = the press, 2+ = repeats while held), start, key
     qkVks := []                         ; the game key (virtual key) of each quickcast slot for the game module (pushKeys)
+    qkSubVks := []                      ; and of each card slot in a sub menu (the Paladin's: WFE's "SA" keys; subKeys)
 
     __New() {
         this.migrate()
@@ -114,7 +118,9 @@ class RemapEngine {
     reserved(key) {
         global macros, webOverlay
         k := Norm(key)
-        for c in [["f8", "the show / hide window key"], ["pause", "the pause key"],
+        if (sk := ShowKey()) != "" && Norm(sk) = k
+            return "the open / hide window key"
+        for c in [["pause", "the pause key"],
                   ["enter", "the chat key"], ["numpadenter", "the chat key"], ["escape", "WC3's cancel key"]]
             if k = c[1]
                 return c[2]
@@ -174,6 +180,9 @@ class RemapEngine {
         for group in ["card", "inv"]
             loop this.count(group)
                 this.qkVks.Push(this.qcAllowed(group, A_Index) && Integer(Ini(this.section, group "QC" A_Index, 0)) ? GetKeyVK(this.gameKey(group, A_Index)) : 0)
+        on := this.subOn(), this.qkSubVks := []
+        for k in this.subKeys()
+            this.qkSubVks.Push(on && k != "" ? GetKeyVK(k) : 0)
         used := Map()                           ; every key a slot was given
         for group in ["card", "inv", "mouse"]
             loop this.count(group)
@@ -192,14 +201,20 @@ class RemapEngine {
                 fn := group = "mouse" ? this.clickMouse.Bind(this, game, key)
                     : qc ? this.castQuick.Bind(this, game, key)
                     : this.castPlain.Bind(this, game, key)
-                this.registered.Push(RegisterHotkey(key, fn, WarcraftIII, true))
                 ; quickcast repeats while held: its key-up ends the repeat (a wheel
-                ; notch has no "up" and can't be held)
-                if qc && group != "mouse" && !IsWheel(key)
+                ; notch has no "up" and can't be held), and so does the key's own
+                ; repeat stopping: T2 lets each one reach castQuick while the repeat
+                ; runs (with one thread they were dropped)
+                held := qc && group != "mouse" && !IsWheel(key)
+                this.registered.Push(RegisterHotkey(key, fn, WarcraftIII, true, true, held ? "T2" : ""))
+                if held
                     this.registered.Push(RegisterHotkey(key " up", this.released.Bind(this, HotkeyBase(key)), WarcraftIII, true))
             }
         }
         this.pushKeys()
+        global timersHud                        ; the pings' Ctrl + key follow your keys
+        if IsSet(timersHud) && timersHud
+            timersHud.pingKeysOn()
     }
 
     refresh() {
@@ -211,11 +226,166 @@ class RemapEngine {
     ; the key comes): each slot's game key, on only while the companion's keys are
     ; (in a game, not paused, chat closed), since the keys also reach it straight
     pushKeys() {
-        global gameModule, toolEnabled, chatting, inGame
+        global gameModule, toolEnabled, chatting, inGame, gChatSending, inDialog
         if !IsSet(gameModule) || !gameModule
             return
-        on := gameModule.enabled && gameModule.quickcast && toolEnabled && !chatting && inGame && InStr(WC3WindowKey(), "reforged") != 1
-        gameModule.pushKeys(this.qkVks, on)
+        on := gameModule.enabled && gameModule.quickcast && toolEnabled && !chatting && !gChatSending && inGame && !inDialog && InStr(WC3WindowKey(), "reforged") != 1
+        gameModule.pushKeys(this.qkVks, on, this.qkSubVks)
+    }
+    ; -- sub menus (the game hook only) ------------------------------------------
+    ; A skill that opens a sub menu (the Paladin's) puts its buttons where the card's
+    ; own were, so the card's keys would press the wrong ones (R its Cancel). While
+    ; one is open the game module quickcasts by these keys instead, one per card slot
+    ; ("" = none: the game's key), as WFE's "SA" keybinds. Default: Q W E R on the top
+    ; row, where TWRPG's sub menus put their abilities.
+    static SUB_DEFAULT := ["Q", "W", "E", "R", "", "", "", "", "", "", "", ""]
+    subOn() => Integer(Ini(this.section, "subQC", 1))
+    subKeys() {
+        keys := []
+        loop 12
+            keys.Push(StrUpper(Ini(this.section, "sub" A_Index, RemapEngine.SUB_DEFAULT[A_Index])))
+        return keys
+    }
+    ; on / off, or slot i's key ("" none); false: not a key
+    setSub(i, key := 0) {
+        if i = 0
+            SetIni(key ? 1 : 0, this.section, "subQC")
+        else {
+            key := Trim(key)
+            if key != "" && !GetKeyVK(key)
+                return false
+            SetIni(StrUpper(key), this.section, "sub" i)
+        }
+        this.registerAll()
+        return true
+    }
+
+    ; -- profiles (the user, 2026-11-01: a set of keys per hero, switched by the save you load) ---------
+    ; The keys in use stay in [Remap]; a profile is a copy of them in [RemapProfile <name>] (every slot's
+    ; key and quickcast, the sub menus' keys). [RemapProfiles] list / current. Switching saves the keys
+    ; in use into the current profile first, then copies the other one's in. The first is "Default".
+    static PROFILE_KEYS() {
+        keys := ["subQC"]
+        loop 12
+            keys.Push("card" A_Index, "cardQC" A_Index, "sub" A_Index)
+        loop 6
+            keys.Push("inv" A_Index, "invQC" A_Index)
+        return keys
+    }
+    profile => Ini("RemapProfiles", "current", "Default")
+    profiles() {
+        out := []
+        for n in StrSplit(Ini("RemapProfiles", "list", "Default"), "|")
+            if Trim(n) != ""
+                out.Push(Trim(n))
+        return out.Length ? out : ["Default"]
+    }
+    hasProfile(name) {
+        for n in this.profiles()
+            if n = name
+                return true
+        return false
+    }
+    static ProfileName(name) => Trim(RegExReplace(name, "[|\[\]=;\r\n]"))
+    ; the keys in use into a profile's own section
+    storeProfile(name) {
+        global iniFile
+        sect := "RemapProfile " name
+        for k in RemapEngine.PROFILE_KEYS() {
+            v := Ini(this.section, k, Chr(1))
+            if v = Chr(1) {
+                try IniDelete(iniFile, sect, k)
+            } else {
+                SetIni(v, sect, k)
+            }
+        }
+    }
+    ; switch to a profile: true if it's the one in use now
+    useProfile(name) {
+        global iniFile
+        if !this.hasProfile(name)
+            return false
+        if name = this.profile
+            return true
+        this.storeProfile(this.profile)
+        sect := "RemapProfile " name
+        for k in RemapEngine.PROFILE_KEYS() {
+            v := Ini(sect, k, Chr(1))
+            if v = Chr(1) {
+                try IniDelete(iniFile, this.section, k)
+            } else {
+                SetIni(v, this.section, k)
+            }
+        }
+        SetIni(name, "RemapProfiles", "current")
+        this.registerAll()
+        DebugLog("remap: profile " name)
+        return true
+    }
+    ; a new profile, a copy of the keys in use (or empty), and in use: "" if the name is taken or empty
+    newProfile(name, copy := true) {
+        global iniFile
+        name := RemapEngine.ProfileName(name)
+        if name = "" || this.hasProfile(name)
+            return ""
+        this.storeProfile(this.profile)
+        list := this.profiles(), list.Push(name)
+        SetIni(Join("|", list*), "RemapProfiles", "list")
+        if copy
+            this.storeProfile(name)
+        else
+            try IniDelete(iniFile, "RemapProfile " name)
+        if copy {
+            SetIni(name, "RemapProfiles", "current")
+            this.registerAll()
+        } else
+            this.useProfile(name)
+        return name
+    }
+    renameProfile(old, name) {
+        global iniFile, loader
+        name := RemapEngine.ProfileName(name)
+        if name = "" || !this.hasProfile(old) || (this.hasProfile(name) && name != old)
+            return ""
+        this.storeProfile(old)
+        sect := "RemapProfile " old
+        for k in RemapEngine.PROFILE_KEYS()
+            if (v := Ini(sect, k, Chr(1))) != Chr(1)
+                SetIni(v, "RemapProfile " name, k)
+        if name != old
+            try IniDelete(iniFile, sect)
+        list := []
+        for n in this.profiles()
+            list.Push(n = old ? name : n)
+        SetIni(Join("|", list*), "RemapProfiles", "list")
+        if this.profile = old
+            SetIni(name, "RemapProfiles", "current")
+        if IsSet(loader) && loader
+            loader.renameProfileLinks(old, name)
+        return name
+    }
+    ; not the last one; the one in use: the first other one takes over
+    deleteProfile(name) {
+        global iniFile, loader
+        list := this.profiles()
+        if list.Length < 2 || !this.hasProfile(name)
+            return false
+        if this.profile = name {
+            for n in list
+                if n != name {
+                    this.useProfile(n)
+                    break
+                }
+        }
+        rest := []
+        for n in list
+            if n != name
+                rest.Push(n)
+        SetIni(Join("|", rest*), "RemapProfiles", "list")
+        try IniDelete(iniFile, "RemapProfile " name)
+        if IsSet(loader) && loader
+            loader.renameProfileLinks(name, "")
+        return true
     }
 
     ; -- actions -------------------------------------------------------------
@@ -238,41 +408,59 @@ class RemapEngine {
         if ok != was && was != -1
             DebugLog("quickcast: the game module's keys " (ok ? "are ready again" : "aren't ready: " gameModule.qcWhyNot()))
         was := ok
-        s := ok ? quickcast.get() : 0
-        kc := ok ? { repeat: s.repeat, interval: s.interval } : 0
+        s := ok ? quickcast.get("hook") : 0
+        kc := ok ? { repeat: s.repeat, holdDelay: s.holdDelay, interval: s.interval, castGap: s.castGap } : 0
         return kc
     }
     ; The key to the game module, which presses its button and clicks (as WFE). Held, it goes again every
-    ; [Quickcast] interval (40 ms) until let go (WFE's AutoCast repeats as long), unless repeat is off.
+    ; [Quickcast] interval (80 ms) until let go (WFE's AutoCast repeats as long), unless repeat is off.
     ; Paced here, not by the key's own repeat: Windows waits its repeat delay (a quarter to half a second)
     ; before the first one, the pause after the first press a user felt on an item key (2026-10-29).
+    ; The first repeat waits holdDelay (200 ms) all the same: from the first interval, a tap while mashing
+    ; keys (down 80-150 ms) went 2-3 times, and an ability with no cooldown (mana or charges only) cast as
+    ; many (the user's report, 2026-11-04); a cast's own wait (castGap) covers it for a targeted one.
     ; Still held: a key-up the hook missed (Windows drops hook events while the script is busy) left it
-    ; "down" and the loop pressed on by itself (a user's report, 2026-10-29). A key that isn't the one sent
-    ; (F1 -> an item slot) is asked of Windows too (GetAsyncKeyState can't miss a key-up), and goes until
-    ; let go as WFE's; one sent as itself (its own key quickcasts) can't be told apart from what's sent, so
-    ; it keeps the 20 s most a repeat lasts. t0: when the hotkey's thread started (QpcMs), for the timing line.
+    ; "down" and the loop pressed on by itself (a user's report, 2026-10-29): the key's own repeat stopping
+    ; ends it (repeatGone). Not GetAsyncKeyState: the hotkey keeps the key from Windows, so it reads up
+    ; while held. A key that isn't the one sent (F1 -> an item slot) goes until let go as WFE's; one sent
+    ; as itself keeps the 20 s most a repeat lasts. t0: when the hotkey's thread started (QpcMs), for the timing line.
+    gm() {
+        global gameModule
+        return gameModule
+    }
     keyCastHeld(game, yourKey, base, kc, t0) {
-        static told := 0
         q := this.queued(yourKey)
         (this.sendFn)(q this.keyText(game))
         this.keyTiming(QpcMs() - t0)
         this.holding[base] := true, start := A_TickCount, presses := 1
+        why := ""
+        try this.keyCastRepeat(game, base, q, kc, start, &presses, &why)
+        finally
+            this.holding[base] := false
+        this.spend(base, why)
+        if presses > 1
+            DebugLog("quickcast " game ": held, pressed " presses " times in " Round((A_TickCount - start) / 1000, 1) " s (every " kc.interval " ms): " why)
+    }
+    ; keyCastHeld's repeat while the key is held -> presses, why it ended
+    keyCastRepeat(game, base, q, kc, start, &presses, &why) {
+        static told := 0
         if told++ < 3
             DebugLog("quickcast " game ": the key to the game module, which presses its button and clicks (as WFE)")
         same := Norm(base) = Norm(RegExReplace(game, "[$*~]"))
-        vk := GetKeyVK(base), why := ""
+        clicks := this.gm().keyClicks()
+        wait := Max(kc.interval, kc.HasProp("holdDelay") ? kc.holdDelay : 0)     ; the first: only once it's a hold, not a tap
         while kc.repeat && !IsWheel(base) {
-            if (why := this.waitHeld(base, same ? start : A_TickCount, kc.interval)) != ""
+            if (why := this.waitHeld(base, same ? start : A_TickCount, wait)) != ""
                 break
-            if !same && vk && !(DllCall("GetAsyncKeyState", "int", vk, "short") & 0x8000) {
-                why := "the key isn't down (Windows says; its key-up never came)"
-                break
+            ; the module clicked (a cast): wait the rest of the after-cast gap (the hero still turning or walking into
+            ; range, and each press reopens the reticle); the game hook's own, 400 ms by default
+            if clicks >= 0 && (now := this.gm().keyClicks()) > clicks {
+                clicks := now
+                if kc.HasProp("castGap") && kc.castGap > wait && (why := this.waitHeld(base, same ? start : A_TickCount, kc.castGap - wait)) != ""
+                    break
             }
-            (this.sendFn)(q this.keyText(game)), presses++
+            (this.sendFn)(q this.keyText(game)), presses++, wait := kc.interval
         }
-        if presses > 1
-            DebugLog("quickcast " game ": held, pressed " presses " times in " Round((A_TickCount - start) / 1000, 1) " s (every " kc.interval " ms): " why)
-        this.holding[base] := false
     }
     ; how long a press took from its hotkey to the key sent: every 25, the median and the slowest
     keyTiming(ms) {
@@ -302,7 +490,7 @@ class RemapEngine {
     ; the game losing focus (overlay, alt-tab), the tool going Off or chat
     ; opening, or 20 s as a last resort, so a key-up that went missing (focus
     ; moving mid-press) can never leave it casting forever. After a cast it
-    ; waits castGap (450 ms) before pressing again: the hero may still be
+    ; waits castGap (400 ms) before pressing again: the hero may still be
     ; turning or walking into range, and each press reopens the reticle (its
     ; animation and sound) and gives the order again.
     ; Two ways to know the game waits for a target: the game hook (1.28f
@@ -314,18 +502,30 @@ class RemapEngine {
         global quickcast, gameModule
         static hinted := Map()          ; window keys already hinted about
         t0 := QpcMs()
+        ; the key's own repeat (T2: it comes while the press's thread runs): only noted, the press's
+        ; thread presses again itself, and ends the repeat once these stop (repeatGone)
+        ; A hold that already ended with the key still down (repeat off, 20 s, ...) takes no more: its
+        ; repeats came here as new presses, ~30 a second
+        base := HotkeyBase(yourKey)
+        if !IsWheel(base) {
+            last := this.downAt.Get(base, 0), this.downAt[base] := A_TickCount
+            if this.holding.Get(base, false)
+                return
+            r := RemapEngine.keyRepeat()
+            if this.spent.Get(base, false) && A_TickCount - last <= (last = this.pressAt.Get(base, 0) ? r.first : r.gap)
+                return
+            this.spent[base] := false, this.pressAt[base] := A_TickCount
+            this.lastNew := { key: base, at: A_TickCount }
+        }
         ; the module's keys (as WFE), decided at most every 250 ms: the key goes out first, before anything is
         ; read (each press read ~10 ini settings and the game's state first: a delay a user felt, 2026-10-29)
-        if (kc := this.keyCastNow()) {
-            base := HotkeyBase(yourKey)
-            if !IsWheel(base) && this.holding.Get(base, false)
-                return                          ; the key's own repeat: this thread presses again itself
+        if (kc := this.keyCastNow())
             return this.keyCastHeld(game, yourKey, base, kc, t0)
-        }
-        q := this.queued(yourKey), base := HotkeyBase(yourKey), s := quickcast.get()
+        q := this.queued(yourKey)
         reforged := InStr(WC3WindowKey(), "reforged") = 1
         hookOn := !reforged && gameModule.quickcast, screenOn := QuickcastScreenOn()
         inGameQc := hookOn && gameModule.qcReady()
+        s := quickcast.get(inGameQc ? "hook" : "screen")       ; (each method's own timings)
         ; the game hook going (not) ready, logged when it changes, with why: a quickcast that
         ; stops working shows here when and why it went to the screen or the key alone
         static wasReady := -1
@@ -335,15 +535,12 @@ class RemapEngine {
             wasReady := inGameQc
         }
         ; 1.28f: the game module presses the slot's button as the key comes and clicks at once
-        ; (as WFE): only the key goes. Held, it goes again every [Quickcast] interval (40 ms) until
+        ; (as WFE): only the key goes. Held, it goes again every [Quickcast] interval (80 ms) until
         ; let go (WFE's AutoCast repeats as long), unless repeat is off. Paced here, not by the
         ; key's own repeat: Windows waits its repeat delay (a quarter to half a second) before the
         ; first one, the pause after the first press a user felt on an item key (2026-10-29)
-        if inGameQc && gameModule.keyCastReady() {
-            if !IsWheel(base) && this.holding.Get(base, false)
-                return
-            return this.keyCastHeld(game, yourKey, base, { repeat: s.repeat, interval: s.interval }, t0)
-        }
+        if inGameQc && gameModule.keyCastReady()
+            return this.keyCastHeld(game, yourKey, base, { repeat: s.repeat, holdDelay: s.holdDelay, interval: s.interval, castGap: s.castGap }, t0)
         cal := !inGameQc && screenOn ? quickcast.current() : 0
         ; neither: the key alone, with a hint once per window (a fullscreen /
         ; windowed switch or a resize changes it; none when both switches are off)
@@ -355,8 +552,8 @@ class RemapEngine {
         }
         this.holding[base] := true, start := A_TickCount
         this.qcStart := start, this.qcBase := base
-        hits := 0
-        loop {
+        hits := 0, why := ""
+        try loop {
             this.qcTry := A_Index, hit := false
             if inGameQc
                 hit := this.quickModule(game, q, A_Index > 1)
@@ -369,9 +566,11 @@ class RemapEngine {
                 why := "repeat while held is off"
                 break
             }
-            if (why := this.waitHeld(base, start, hit ? Max(s.interval, s.castGap) : s.interval)) != ""
+            if (why := this.waitHeld(base, start, Max(hit ? Max(s.interval, s.castGap) : s.interval, A_Index = 1 ? s.holdDelay : 0))) != ""
                 break
-        }
+        } finally
+            this.holding[base] := false
+        this.spend(base, why)
         ; how the press ended; a repeat logs it always, a single press only when not let go as usual
         tries := this.qcTry
         if tries > 1 || why != "the key was let go"
@@ -392,7 +591,16 @@ class RemapEngine {
         }
     }
     released(base) {
-        this.holding[base] := false
+        this.holding[base] := false, this.spent[base] := false
+    }
+    ; a hold ended with the key still down (not let go): its repeats aren't new presses (castQuick);
+    ; a tap let go before its press was done isn't (the next tap of a spam would be dropped)
+    spend(base, why) {
+        try down := !IsWheel(base) && GetKeyState(base, "P")
+        catch
+            down := false
+        if down && why != "the key was let go"
+            this.spent[base] := true
     }
     ; "" while the key is held and the repeat may go on, else why not
     heldWhy(base, start) {
@@ -402,12 +610,50 @@ class RemapEngine {
             down := false
         return !this.holding.Get(base, false) ? "the key was let go"
             : !down ? "the key isn't down any more (its key-up never came)"
+            : this.repeatGone(base) ? "its key repeat stopped (its key-up never came)"
+            : this.otherPressed(base) ? "another quickcast key was pressed (only the last key pressed repeats, as Windows' own repeat and WFE's)"
             : !WinActive(WarcraftIII) ? "the game isn't in front"
             : !toolEnabled ? "the tool went off"
             : chatting ? "the chat is open"
             : !inGame ? "not in a game"
             : A_TickCount - start >= 20000 ? "20 s held, the most a repeat lasts"
             : ""
+    }
+    ; Another quickcast key pressed since this one's press: its repeat ends, as Windows' own does (only the last key
+    ; pressed repeats) and so WFE's (it repeats on the key's own repeat). A user's report, 2026-12-02: a key let go
+    ; went on pressing (299 presses, the 20 s most): its key-up never came, and repeatGone stays out of it once any
+    ; other key has been pressed, which is just what you do after letting go of one.
+    otherPressed(base) => this.lastNew.key != "" && this.lastNew.key != base && this.lastNew.at > this.pressAt.Get(base, 0)
+    ; Windows repeats a held key (after its repeat delay, then at its repeat rate) and castQuick sees each
+    ; one: none for longer than that = it isn't held. Key-up events can go missing (Windows drops hook
+    ; events while the script is busy), and then the hook still says "down": a key that quickcasts as
+    ; itself pressed on by itself for 20 s (~250 presses), and wasn't a quickcast again till then (a
+    ; user's report, 2026-11-01). Generous margins: a busy script handles a repeat late, and ending
+    ; early only means pressing again. Only said when sure: Windows repeats only the last key pressed,
+    ; so any key after this one's last repeat (Shift for a queue, a second key held, any other key)
+    ; leaves it to the key-up (A_TimeIdleKeyboard: the hook's last physical key, ups and repeats too);
+    ; mouse buttons never repeat, and Filter Keys has repeat times of its own (or none).
+    repeatGone(base, idle := A_TimeIdleKeyboard) {
+        if !this.pressAt.Has(base) || RegExMatch(base, "i)^([LRM]Button|XButton[12])$") || !(r := RemapEngine.keyRepeat()).on
+            return false
+        last := this.downAt.Get(base, 0)
+        if A_TickCount - idle > last + 5
+            return false
+        return A_TickCount - last > (last = this.pressAt[base] ? r.first : r.gap)
+    }
+    ; the keyboard's repeat (read once): first, the most a held key waits for its first repeat (the
+    ; repeat delay, 250-1000 ms, + 400); gap, between repeats (2x the rate's period + 400); on: 0 while
+    ; Filter Keys is on
+    static keyRepeat() {
+        static r := 0
+        if r
+            return r
+        d := 1, sp := 31, fk := Buffer(24, 0), NumPut("uint", 24, fk)
+        DllCall("SystemParametersInfo", "uint", 0x16, "uint", 0, "uint*", &d, "uint", 0)     ; SPI_GETKEYBOARDDELAY: 0-3
+        DllCall("SystemParametersInfo", "uint", 0x0A, "uint", 0, "uint*", &sp, "uint", 0)    ; SPI_GETKEYBOARDSPEED: 0-31
+        DllCall("SystemParametersInfo", "uint", 0x32, "uint", 24, "ptr", fk, "uint", 0)      ; SPI_GETFILTERKEYS
+        return r := { first: (Min(d, 3) + 1) * 250 + 400, gap: 2 * Round(1000 / (2.5 + Min(sp, 31) * 27.5 / 31)) + 400,
+            on: !(NumGet(fk, 4, "uint") & 1) }                                              ; FKF_FILTERKEYSON
     }
     ; for the log: which try of a held key this is (the press itself: nothing),
     ; and whether the key was still down then, to tell a repeat from a lone press

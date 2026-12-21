@@ -14,13 +14,17 @@ ModuleCheckFeatures() => [
     ["Quickcast keys (as WFE)", "quickcast keys: key .* pressed slot|quickcast keys: on \(", "quickcast keys: (pressing a button faulted|the game window couldn.t be subclassed|slot \d+.s button .* isn.t a game button)"],
     ["Quickcast: reticle already up", "quickcast keys: key .. with a reticle already up", ""],
     ["Quickcast keys: timing", "quickcast keys: the last 25 presses waited", ""],
+    ["Quickcast keys: passed on to the game", "quickcast keys: \d+ passed on to the game", ""],
+    ["Selection: your unit deselected", "selection: your unit is no longer selected", ""],
     ["Quickcast on the game thread (target mode)", "quickcast: clicked as the game opened the target mode|quickcast: the target mode.s Enter is ours", "quickcast: vtable \+AAA220 entry|quickcast: the target mode.s vtable .* isn.t where|quickcast: the target mode hook faulted"],
     ["Cooldown and buff timers", "timers: game getter at .* checks out|timers in the game: drawing", "timers: refused|frames: refused|no more frames in this session"],
     ["Cooldowns on the card", "timers in the game: the first cooldown drawn", "cooldowns: the command card .* isn't readable"],
     ["Clear messages / chat", "clear (messages|chat): frame", "not a message frame|clear .* faulted"],
+    ["Hide chat / messages", "hide (chat|trigger messages): hidden", "hide (chat|trigger messages): .*(refusing|faulted)"],
     ["Health bar size", "health bars: the game's own size is|health bars: pass resized", "health bars: refused|reads faulted"],
     ["Health bar colours", "health bar colours: on", "health bar colours: refused|colouring a bar faulted"],
     ["FPS unlock", "FPS: limiter patched", "FPS: refused|FPS: the game's option functions faulted|C9 already"],
+    ["FPS unlock: vsync off", "FPS: the device presents with interval 80000000", "FPS: vsync refused|FPS: the device reset faulted|FPS: the device wasn't reset with vsync off|isn't the game's present setup"],
     ["Multiboard", "multiboard: [0-9A-F]{8}, vtable", "multiboard: refused|not a multiboard|multiboard: the game's call faulted"],
     ["Allies' abilities", "allies' abilities: on|allies' abilities: the first ability shown", "allies' abilities: refused|allies' abilities: writing the hooks failed|allies' abilities: .* faulted"],
     ["Allies' cards: buttons made", "allies' abilities: the first buttons made", "allies' abilities: making the buttons faulted"],
@@ -34,7 +38,6 @@ ModuleCheckFeatures() => [
     ["Start countdown", "start countdown: [0-9.]+ s in games you host", "start countdown: refused|start countdown: writing it failed|start countdown: .* changed by someone else"],
     ["Health numbers", "health numbers: the first one", "frames: refused|no more frames in this session|health numbers / mana bars: refused"],
     ["Mana bars", "mana bars: the first one .* checks out", "mana bars: the new bar|mana bars: destroying one faulted|health numbers / mana bars: refused"],
-    ["Portrait regen", "portrait: the first update wrapped", "portrait: refused|portrait: writing a line faulted|portrait: the update entry was changed|portrait: the call at .* was changed|portrait: writing the call at"],
     ["Storm.dll (for new frames)", "SMemAlloc \(401\) at .* check out", "Storm.dll isn't loaded in the game|ordinals 401 / 403 aren't"],
     ["Hide hover names", "unit names: on|unit names: the first name tip kept hidden", "unit names: refused|unit names: vtable .* left as it is"],
     ["Fast menu", "fast menu: the first transition sped up", "fast menu: refused|fast menu: writing the detour failed|fast menu: .* faulted|fast menu: .* changed by someone else"],
@@ -46,6 +49,7 @@ ModuleCheckFeatures() => [
     ["Your hero's buffs (alerts)", "hero buffs: your hero is", ""],
     ["Cooldown sweep", "cooldown sweep: the first one made", "cooldown sweep: .*(no sweeps|faulted)"],
     ["Battle.net login", "battle.net login: account '.*' typed in, Logon clicked", "battle.net login: .*(faulted|not a glue)"],
+    ["Into the lobby", "into the lobby: in the lobby; from the game's start", "into the lobby: the glue .* has vtable|into the lobby: .* neither the lobby nor a message"],
     ["Bigger buff bar", "buff bar size: x[0-9.]+ \(\d+ frames resized", "buff bar size: .*(refused|faulted)"],
     ["Damage feed", "damage: player \d+.s unit|damage: on \(", "damage: refused|damage: vtable \+[0-9A-F]+ entry"],
     ["Hide the UI, again (1.5 s pass)", "hide UI: the .* (hidden again|anchored again)", ""],
@@ -66,7 +70,7 @@ class ModuleCheckExt {
     static latestName := ""     ; what they're about ("the dash combo")
 }
 
-; the companion's log lines from its last start about quickcast, damage and the game module (60 at most)
+; the companion's log lines from its last start about quickcast, damage, the game module and the way into the lobby (60 at most)
 ModuleCheckCompanionLines() {
     path := A_ScriptDir "\companion-debug.log", out := []
     if !FileExist(path)
@@ -83,11 +87,16 @@ ModuleCheckCompanionLines() {
         }
     loop lines.Length - start + 1 {
         l := lines[start + A_Index - 1]
-        if l != "" && RegExMatch(l, "i)quickcast|damage meter|game module|boss timers")
+        if l != "" && RegExMatch(l, "i)quickcast|damage|game module|boss timers|into the lobby|battle.net login|in a game|chat open|chat closed|dialog is up|dialog is gone|remaps|stuck key")
             out.Push(l)
     }
-    while out.Length > 60
-        out.RemoveAt(1)
+    ; the last 60, but a stuck key let go always stays (the quickcast timing lines pushed the rare ones out)
+    i := 1
+    while out.Length > 60 && i <= out.Length
+        if InStr(out[i], "stuck key: ")
+            i++
+        else
+            out.RemoveAt(i)
     return out
 }
 ; this session's log lines (from the last "loaded" line), or [] if none
@@ -170,6 +179,12 @@ ModuleCheckRows(log) {
         if InStr(l, "tooltips: ")
             tips.Push(Trim(SubStr(l, 26)))
     rows.Push({ mark: "·", name: "Tooltips (probe)", detail: tips.Length ? Join(" | ", tips*) : "not logged yet" })
+    ; each turn of the sub menu check (layout 45): what the card's menu list held, in and out of sub menus
+    subs := []
+    for l in log
+        if RegExMatch(l, "quickcast keys: key .. (with a sub menu open|: a sub menu open|: the card's own keys)") && subs.Length < 16
+            subs.Push(Trim(SubStr(l, 12)))
+    rows.Push({ mark: "·", name: "Quickcast keys: sub menus (probe)", detail: subs.Length ? Join(" | ", subs*) : "not logged yet (no sub menu keys, or no quickcast key pressed)" })
     return rows
 }
 
