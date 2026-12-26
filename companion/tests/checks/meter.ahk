@@ -120,7 +120,24 @@ TwcMeterRun() {
     r1.dps.GetPos(, , &dw)
     TwcCheck(inBd && r1.dps.Visible && !r1.hits.Visible && !r1.max.Visible && dw > 0,
         "the breakdown: hits and the biggest hit as columns (" r1.hits.Text " / " r1.max.Text "), the name clear of them; the players: DPS again")
-    SetTimer(m.sampleFn, 200)
+    ; the map's own meter (TWRPG's multiboard, layout 55): parsed, and as a view of your own breakdown
+    b := DamageMeter.ParseBoard({ state: 1, title: "전투 측정기", cells: [["Skeleton King", "00:14"], ["피해 출처", ""], ["Lightning Blade", "42.5%"],
+        ["기타 피해", "29.9%"], ["Lightning Strike", "18.4 %"], ["-r: 측정기 보기", ""]] })
+    parsed := b && b.boss = "Skeleton King" && b.time = "00:14" && b.skills.Length = 3 && b.skills[1].name = "Lightning Blade" && b.skills[1].pct = 42.5 && b.skills[3].pct = 18.4
+    none := !DamageMeter.ParseBoard({ state: 1, title: "Quests", cells: [["Kills", "12"], ["Gold", "300"]] }) && !DamageMeter.ParseBoard({ state: 0, cells: [] })
+    m.mode := "dealt", m.paint(), m.openDetail(1)
+    m.board := b, m.localPlayer := m.detail, m.paint()
+    chip := m.mapChip.Visible
+    m.setKind("map")
+    p := m.viewFight().dealt[m.detail], r1 := m.rows[1]
+    inMap := r1.name.Text = "Lightning Blade" && r1.share.Text = "42.5%" && r1.dmg.Text = "≈" DamageMeter.Short(p.dmg * 0.425) && !r1.hits.Visible && InStr(m.pageText.Text, "Skeleton King")
+    rep := m.reportLines()
+    m.localPlayer := m.detail + 1, m.paint()
+    gone := !m.mapChip.Visible && m.detailKind = "src"
+    m.board := 0, m.localPlayer := -1
+    TwcCheck(parsed && none && chip && inMap && rep.Length = 4 && InStr(rep[1], "the map's meter, Skeleton King 00:14") && rep[2] = "1. Lightning Blade 42.5%" && gone,
+        "the map's meter: its board parsed (boss, time, 3 sources; a board without % rows: none); your breakdown's Map's view: its split on your total (" r1.dmg.Text ", " r1.share.Text "), into the chat; not yours: Sources again")
+    m.closeDetail(), SetTimer(m.sampleFn, 200)
     WinGetPos(, , , &h1, m.gui)
     m.setRows(10), m.tick()
     WinGetPos(, , , &h2, m.gui)

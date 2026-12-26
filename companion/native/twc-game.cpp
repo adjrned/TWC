@@ -47,6 +47,7 @@ static const DWORD BUILD_128F = 7680;
 #pragma pack(push, 4)
 // layout 33: one hit of the damage feed (UnitDamage), as the record and the units have it
 static const int DM_RING = 2048, DM_TYPES = 128, DM_NAMES = 2 * DM_TYPES;
+static const int MU_ROWS = 16, MU_COLS = 4;     // layout 55: the multiboard's cells read
 struct DmHit {
     float amount;           // what was dealt (after armor and type)
     DWORD srcType, tgtType; // the source's and the target's unit type ([unit+0x30], 'Hpal')
@@ -339,6 +340,13 @@ struct Shared {             // keep in step with engine/GameModule.ahk
     // layout 54: the menus' cover (removed in 1.4.0-beta.9: the menus only ran on under it); kept so the layout stays
     DWORD lcOn;             // unused
     DWORD lcState;          // unused
+    // layout 55: the map's multiboard as it's shown (MultiboardPass, while the damage feed is on; the user, 2026-12-26:
+    // TWRPG's own damage meter is one, its split by skill the map's own)
+    LONG muSeq;             // module: one up each time what's below changed (the companion reads it again if it moved meanwhile)
+    DWORD muState;          // module: 0 off / none shown, 1 read, 3 refused (a part wasn't the game's: see the log)
+    DWORD muRows, muCols;   // module: the board's size (the cells: the first MU_ROWS x MU_COLS)
+    char muTitle[64];       // module: its title (UTF-8, colour codes out)
+    char muCell[MU_ROWS][MU_COLS][48];  // module: each cell's text (UTF-8, colour codes out)
 };
 #pragma pack(pop)
 
@@ -7758,6 +7766,7 @@ static void ForgetGameUi() {
     g_worldUi = nullptr;
     g_bbUpUi = nullptr, g_bbUpApplied = false;
 }
+static void MultiboardPass();
 static void DisplayPass() {
     if (!g_getUi)
         return;
@@ -7774,6 +7783,7 @@ static void DisplayPass() {
     BossCastPass();
     PvPass();
     DamageTypesPass();
+    MultiboardPass();
     MapTextPass();
     UiHidePass();
     MsgHidePass();
@@ -7829,6 +7839,96 @@ static int ToggleMultiboard(BYTE *ui) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("multiboard: the game's call faulted");
         return 2;
+    }
+}
+
+// The map's multiboard read (layout 55; the user, 2026-12-26: TWRPG's own damage meter is one). All read by hand in
+// Game.dll (pinned in test_gamedll): the natives set a cell through the board shown, MultiboardSetItemValue (+241460)
+// -> the item's (+27b7e0: its row [+0x28], column [+0x2c]) -> the frame's +4135a0 thiscall(row, col, text): the cell
+// (+4122d0 -> +412300) is the grid [frame+0x1ac] (CMultiboardList)'s row (+2e19a0: a list at [+0x1e8], the count
+// [+0x1f0]; a node's next [+4], > 0 while there is one, its row [+8], a CMultiboardRowData) [row+0x50][col] (the
+// row's count [+0x4c]), a CMultiboardElementData: its text a string at +8 (+98130), whose data [+8] has the text
+// [+0x1c] (+98d90); the icon's at +0x20. The title (+413490): the string at [frame+0x184]. Only read, the game thread.
+static const DWORD RVA_MULTIBOARD_VT = 0xab356c, RVA_MB_LIST_VT = 0xab33c4, RVA_MB_ROW_VT = 0xab3268, RVA_MB_CELL_VT = 0xab325c;
+static const DWORD MB_GRID = 0x1ac, MB_TITLE = 0x184, MBL_HEAD = 0x1e8, MBL_COUNT = 0x1f0, MBR_COUNT = 0x4c, MBR_CELLS = 0x50, MBC_TEXT = 8;
+static bool IsA(BYTE *p, DWORD vt) { return p && PageIs(p, READ) && *(DWORD *)p == (DWORD)(g_base + vt); }
+// a game string's text (a string holder: its data [+8], the text [+0x1c]) into out, colour codes out
+static void HolderText(BYTE *holder, char *out, size_t n) {
+    out[0] = 0;
+    BYTE *d = PageIs(holder + 8, READ) ? *(BYTE **)(holder + 8) : nullptr;
+    const char *t = d && PageIs(d + 0x1c, READ) ? *(const char **)(d + 0x1c) : nullptr;
+    if (t && PageIs((void *)t, READ))
+        PlainText(t, out, n);
+}
+struct MuCells { char cell[MU_ROWS][MU_COLS][48]; };
+static void MultiboardPass() {
+    static DWORD at;
+    static int logs, refusedLogs;
+    DWORD now = GetTickCount();
+    if (!g_shared->dmOn) {
+        g_shared->muState = 0;
+        return;
+    }
+    if (now - at < 250)
+        return;
+    at = now;
+    static MuCells cur;             // (built here, copied when it differs)
+    char title[64] = "";
+    DWORD rows = 0, cols = 0, state = 0;
+    memset(&cur, 0, sizeof(cur));
+    __try {
+        BYTE *ui = (BYTE *)GameUi(), *mb = ui ? UiFrame(ui, UI_MULTIBOARD) : nullptr;
+        BYTE *grid = mb && IsA(mb, RVA_MULTIBOARD_VT) ? *(BYTE **)(mb + MB_GRID) : nullptr;
+        if (mb && !IsA(mb, RVA_MULTIBOARD_VT))
+            state = 3;
+        else if (grid && !IsA(grid, RVA_MB_LIST_VT))
+            state = 3;
+        else if (grid) {
+            HolderText(mb + MB_TITLE, title, sizeof(title));
+            int count = *(int *)(grid + MBL_COUNT);
+            BYTE *node = *(BYTE **)(grid + MBL_HEAD + 4);
+            for (int r = 0; r < count && r < 64 && (LONG)(DWORD)node > 0 && PageIs(node + 8, READ); r++, node = *(BYTE **)(node + 4)) {
+                BYTE *row = *(BYTE **)(node + 8);
+                if (!IsA(row, RVA_MB_ROW_VT)) {
+                    state = 3;
+                    break;
+                }
+                DWORD n = *(DWORD *)(row + MBR_COUNT);
+                BYTE **cells = *(BYTE ***)(row + MBR_CELLS);
+                rows = r + 1, cols = max(cols, min(n, 16u));
+                for (DWORD c = 0; r < MU_ROWS && c < n && c < (DWORD)MU_COLS && cells && PageIs(cells + c, READ); c++)
+                    if (IsA(cells[c], RVA_MB_CELL_VT))
+                        HolderText(cells[c] + MBC_TEXT, cur.cell[r][c], sizeof(cur.cell[r][c]));
+            }
+            if (state != 3)
+                state = rows ? 1 : 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        state = 3;
+    }
+    if (state == 3) {
+        if (refusedLogs++ < 3)
+            Log("multiboard: refused: a part of the board isn't the game's (vtables +%06lX / +%06lX / +%06lX / +%06lX expected), or reading it faulted",
+                RVA_MULTIBOARD_VT, RVA_MB_LIST_VT, RVA_MB_ROW_VT, RVA_MB_CELL_VT);
+        rows = cols = 0, title[0] = 0, memset(&cur, 0, sizeof(cur));
+    }
+    MuCells &sh = *(MuCells *)g_shared->muCell;
+    bool changed = g_shared->muState != state || g_shared->muRows != rows || g_shared->muCols != cols || strcmp(g_shared->muTitle, title) || memcmp(&sh, &cur, sizeof(cur));
+    if (!changed)
+        return;
+    g_shared->muState = state, g_shared->muRows = rows, g_shared->muCols = cols;
+    strcpy_s(g_shared->muTitle, title), memcpy(&sh, &cur, sizeof(cur));
+    InterlockedIncrement(&g_shared->muSeq);
+    if (state == 1 && logs < 20) {                  // what it holds, for the meter's reading of it
+        logs++;
+        char line[600];
+        int o = sprintf_s(line, "multiboard: '%s', %lu x %lu:", title, rows, cols);
+        for (DWORD r = 0; r < rows && r < (DWORD)MU_ROWS && o < 520; r++) {
+            o += sprintf_s(line + o, sizeof(line) - o, " |");
+            for (DWORD c = 0; c < cols && c < (DWORD)MU_COLS && o < 540; c++)
+                o += _snprintf_s(line + o, sizeof(line) - o, _TRUNCATE, " %s", cur.cell[r][c][0] ? cur.cell[r][c] : "-");
+        }
+        Log("%s", line);
     }
 }
 
@@ -9329,7 +9429,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
         }
         ZeroMemory(g_shared, sizeof(Shared));
         g_shared->magic = 'TWC1';
-        g_shared->layout = 54;
+        g_shared->layout = 55;
         g_shared->stamp = ((IMAGE_NT_HEADERS *)((BYTE *)inst + ((IMAGE_DOS_HEADER *)inst)->e_lfanew))->FileHeader.TimeDateStamp;
         sprintf_s(name, "Local\\TWC_GameQc_%lu", GetCurrentProcessId());
         g_wake = CreateEventA(nullptr, FALSE, FALSE, name);

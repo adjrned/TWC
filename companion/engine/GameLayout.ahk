@@ -204,5 +204,11 @@ class Shm {
     static hnSize := 75808
     static lcOn := 75812
     static lcState := 75816
-    static size := 75820
+    static muSeq := 75820
+    static muState := 75824
+    static muRows := 75828
+    static muCols := 75832
+    static muTitle := 75836
+    static muCell := 75900
+    static size := 78972
 }

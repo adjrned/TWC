@@ -650,6 +650,19 @@ int main() {
           && *(DWORD *)(g_base + 0x39c461) == (DWORD)(g_base + 0xaa9a60) && !strcmp((const char *)g_base + 0xaa9a60, "UpperButtonBarFrame")
           && !memcmp(g_base + 0x39c471, "\x89\x87\xD0\x03\x00\x00", 6) && UI_UPPER_BAR == 0x3d0 && UI_CHAT_STATE == 0x3fc && UI_BUSY == 0x258,
           "quickcast keys: the window procedure +0BAD40 queues input (+0BAC80, the ring at +D05010); [ui+0x3d0] is the UpperButtonBarFrame");
+    // the map's multiboard (layout 55): MultiboardSetItemValue +241460 -> the item's +27B7E0 (row [+0x28], column [+0x2c]) -> the
+    // frame's +4135A0, whose cell (+4122D0: the grid [+0x1ac] -> +412300: the row's count [+0x4c], cells [+0x50]; the row by
+    // +2E19A0: count [+0x1f0], the list at +0x1e8, next [+4], the row [+8]) gets its text in the string at +8 (+098130: the
+    // data [+8]; +098D90: the text [+0x1c]); the title's string at +0x184 (+413490)
+    CHECK(Rtti(RVA_MULTIBOARD_VT, "CMultiboard@") & Rtti(RVA_MB_LIST_VT, "CMultiboardList@") & Rtti(RVA_MB_ROW_VT, "CMultiboardRowData") & Rtti(RVA_MB_CELL_VT, "CMultiboardElementData")
+          && SiteTarget(g_base + 0x24147d) == g_base + 0x27b7e0 && SiteTarget(g_base + 0x27b7fa) == g_base + 0x4135a0
+          && !memcmp(g_base + 0x27b7f4, "\xFF\x76\x2C\xFF\x76\x28", 6) && !memcmp(g_base + 0x4135b8, "\x8D\x48\x08", 3) && SiteTarget(g_base + 0x4135bb) == g_base + 0x098130
+          && !memcmp(g_base + 0x4122d3, "\x8B\x89\xAC\x01\x00\x00", 6) && !memcmp(g_base + 0x412312, "\x3B\x48\x4C", 3) && !memcmp(g_base + 0x412317, "\x8B\x40\x50", 3)
+          && !memcmp(g_base + 0x2e19ab, "\x3B\xB1\xF0\x01\x00\x00", 6) && !memcmp(g_base + 0x2e19b5, "\x8D\xB9\xE8\x01\x00\x00", 6)
+          && !memcmp(g_base + 0x2e19d2, "\x8B\x48\x04", 3) && !memcmp(g_base + 0x2e19e5, "\x8B\x43\x08", 3) && !memcmp(g_base + 0x413499, "\x8D\x8F\x84\x01\x00\x00", 6)
+          && !memcmp(g_base + 0x098db6, "\x8B\x47\x1C", 3) && !memcmp(g_base + 0x098151, "\xC7\x46\x08", 3)
+          && UI_MULTIBOARD == 0x3ac && MB_GRID == 0x1ac && MB_TITLE == 0x184 && MBL_HEAD == 0x1e8 && MBL_COUNT == 0x1f0 && MBR_COUNT == 0x4c && MBR_CELLS == 0x50 && MBC_TEXT == 8,
+          "the multiboard: its frame, grid, rows and cells as the cell setter +4135A0 reaches them; a cell's text the string at +8 (data [+8], text [+0x1c])");
     Verdict();
     return g_fails;
 }

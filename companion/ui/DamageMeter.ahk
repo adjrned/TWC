@@ -58,7 +58,9 @@ class DamageMeter {
     page := 0                       ; 0 the fight on (or the last), k the k-th before it, -1 the whole game
     mode := "dealt"                 ; or "taken"
     detail := -1                    ; the player whose breakdown is shown (-1: the players)
-    detailKind := "src"             ; "src" sources or "tgt" targets
+    detailKind := "src"             ; "src" sources, "tgt" targets, "map" the map's own meter (yours only)
+    localPlayer := -1               ; your slot (the module's)
+    board := 0, boardSeq := -1      ; the map's damage meter, read off its multiboard (ParseBoard), 0 none on screen
     filter := "", filterName := ""  ; a unit type (the pin): only hits on it / from it
     note := "", noteUntil := 0      ; a word in the title row for a moment ("select a unit first")
 
@@ -207,10 +209,18 @@ class DamageMeter {
         }
         return list
     }
-    ; a player's breakdown in the fight on show: [{ name, dmg, dps, share, hits, max }], most first
+    ; a player's breakdown in the fight on show: [{ name, dmg, dps, share, hits, max }], most first; "map": the map's own
+    ; meter's split (its share, our total for you times that: est)
     breakdown(player, kind := "", now := A_TickCount) {
         kind := kind = "" ? this.detailKind : kind
         list := [], f := this.viewFight(), secs := this.fightSecs(now, f)
+        if kind = "map" {
+            p := f && f.dealt.Has(player) ? f.dealt[player] : 0
+            if this.board
+                for e in this.board.skills
+                    list.Push({ name: e.name, share: e.pct / 100, dmg: p ? p.dmg * e.pct / 100 : 0, dps: 0, hits: 0, max: 0, est: true })
+            return list
+        }
         if !f || !f.%this.mode%.Has(player)
             return list
         p := f.%this.mode%[player]
@@ -297,6 +307,29 @@ class DamageMeter {
             return
         this.detail := -1, this.dirty := true, this.paint()
     }
+    ; the map's meter as a view of your own breakdown: when its board is on screen
+    mapView() => this.detail >= 0 && this.mode = "dealt" && this.detail = this.localPlayer && this.board
+    setKind(k) {
+        this.detailKind := k, this.dirty := true, this.paint()
+    }
+    ; TWRPG's (the user's screenshots, 2026-12-26): "전투 측정기" titled; a row [boss, "00:14"], a heading, then a row
+    ; per source [name, "42.5%"] (its "기타 피해": other damage), "-r: ..." last. Any board with "N%" rows counts:
+    ; -> { boss, time, skills: [{ name, pct }] }, 0 when it has none
+    static ParseBoard(b) {
+        if !b || b.state != 1
+            return 0
+        out := { title: b.title, boss: "", time: "", skills: [] }
+        for row in b.cells {
+            if row.Length < 2
+                continue
+            name := Trim(row[1]), v := Trim(row[2])
+            if name != "" && RegExMatch(v, "^(\d+(?:\.\d+)?)\s*%$", &m)
+                out.skills.Push({ name: name, pct: m[1] + 0 })
+            else if out.boss = "" && name != "" && RegExMatch(v, "^\d+:\d\d(?::\d\d)?$")
+                out.boss := name, out.time := v
+        }
+        return out.skills.Length ? out : 0
+    }
     ; the pin: the selected unit's type, or all again
     togglePin() {
         if this.filter != "" {
@@ -328,8 +361,17 @@ class DamageMeter {
         if !f
             return []
         when := (this.page = -1 ? "game " : "fight ") DamageMeter.Clock(this.fightSecs(now, f))
+        if this.detail >= 0 && this.detailKind = "map" && this.mapView() {
+            list := this.breakdown(this.detail, "map", now), out := [this.playerName(this.detail) "'s damage (the map's meter" (this.board.boss != "" ? ", " this.board.boss " " this.board.time : "") "):"]
+            for i, r in list
+                if i <= DamageMeter.REPORT_ROWS
+                    out.Push(i ". " r.name " " Format("{:.1f}", r.share * 100) "%")
+            for i, l in out
+                out[i] := StrReplace(l, "|", "/")
+            return out
+        }
         if this.detail >= 0 {
-            list := this.breakdown(this.detail, , now)
+            list := this.breakdown(this.detail, this.detailKind = "map" ? "src" : "", now)
             head := this.playerName(this.detail) (this.mode = "dealt" ? "'s damage" : "'s damage taken")
                 . (this.detailKind = "tgt" ? (this.mode = "dealt" ? " by target" : " by unit") : "")
         } else {
@@ -441,6 +483,12 @@ class DamageMeter {
                 this.colours[i - 1] := d.colours[i]
         }
         this.followGame(this.gm.live())
+        this.localPlayer := d.local
+        mb := this.gm.multiboard(this.boardSeq)         ; (only read again when the module saw it change)
+        if !mb
+            this.board := 0, this.boardSeq := -1
+        else if !mb.HasOwnProp("same")
+            this.boardSeq := mb.seq, this.board := DamageMeter.ParseBoard(mb), this.dirty := true
         if (t := this.gm.damageTypes(this.typeN)) {
             if t.n < this.typeN                     ; a new module: its names from the start
                 this.typeN := 0, t := this.gm.damageTypes(0)
@@ -548,6 +596,10 @@ class DamageMeter {
             ch.OnEvent("Click", ((m, *) => this.setMode(m)).Bind(m))
             this.chips.Push(ch)
         }
+        ; your own breakdown, the map's meter on screen: its split (the user, 2026-12-26: as accurate as can be)
+        this.mapChip := g.AddText("x" (w - 158) " y" (y2 + 1) " w50 h19 Center 0x200 +Background" C.chip " c" C.muted, "Map's")
+        UISetFont(this.mapChip, "s9"), Box.Round(this.mapChip, 50, 19, 4), this.mapChip.Visible := false
+        this.mapChip.OnEvent("Click", (*) => this.setKind("map"))
         g.AddText("x10 y" (DamageMeter.HEAD - 3) " w" (w - 20) " h1 +Background" C.border)
         loop this.rowCount {
             y := DamageMeter.HEAD + (A_Index - 1) * DamageMeter.ROW
@@ -562,7 +614,7 @@ class DamageMeter {
                 row.%k% := g.AddText("x40 y" (y + 3) " w10 h17 Right +Background" C.card " c" C.muted, "")
                 UISetFont(row.%k%, k = "dps" ? "s9" : "s8")
             }
-            row.share := g.AddText("x" (w - 38) " y" (y + 3) " w30 h17 Right +Background" C.card " c" C.muted, "")
+            row.share := g.AddText("x" (w - 46) " y" (y + 3) " w38 h17 Right +Background" C.card " c" C.muted, "")
             UISetFont(row.share, "s9")
             row.bar := g.AddText("x18 y" (y + 20) " w1 h2 +Background" C.card)
             row.color := ""
@@ -585,7 +637,7 @@ class DamageMeter {
     }
     ; the rows' columns: the players' name | damage | DPS | share, a breakdown's name | damage | hits | biggest | share
     static COLUMNS := Map("players", [["name", 18, 132], ["dmg", 152, 58], ["dps", 212, 46]],
-        "detail", [["name", 18, 112], ["dmg", 130, 46], ["hits", 176, 26], ["max", 202, 58]])
+        "detail", [["name", 18, 106], ["dmg", 124, 46], ["hits", 170, 26], ["max", 196, 58]])
     columns(kind) {
         if this.rowsFor = kind
             return
@@ -617,6 +669,9 @@ class DamageMeter {
         if this.noteUntil && now > this.noteUntil
             this.note := "", this.noteUntil := 0
         inDetail := this.detail >= 0
+        mapOk := this.mapView(), inMap := mapOk && this.detailKind = "map"
+        if this.detailKind = "map" && !mapOk
+            this.detailKind := "src"                    ; (the board went, or not yours)
         this.columns(inDetail ? "detail" : "players")
         list := inDetail ? this.breakdown(this.detail, , now) : this.standings(now)
         this.shown := inDetail ? [] : list
@@ -626,9 +681,15 @@ class DamageMeter {
         DamageMeter.Look(this.pinBtn, "c" (this.filter != "" ? C.accent : C.muted))
         if inDetail {
             f := this.viewFight(), p := f && f.%this.mode%.Has(this.detail) ? f.%this.mode%[this.detail] : 0
-            DamageMeter.SetText(this.pageText, this.playerName(this.detail) (p ? " · " p.hits " hits · top " DamageMeter.Short(p.max) : ""))
+            DamageMeter.SetText(this.pageText, inMap ? (this.board.boss != "" ? this.board.boss " · " this.board.time : "the map's meter")
+                : this.playerName(this.detail) (p ? " · " p.hits " hits" (mapOk ? "" : " · top " DamageMeter.Short(p.max)) : ""))
         } else
             DamageMeter.SetText(this.pageText, this.pageLabel(now))
+        if this.mapChip.Visible != mapOk {
+            this.mapChip.Visible := mapOk
+            this.pageText.Move(, , mapOk ? DamageMeter.W - 158 - 4 - 26 : DamageMeter.W - 26 - 130)
+        }
+        DamageMeter.Look(this.mapChip, "+Background" (inMap ? C.navOn : C.chip) " c" (inMap ? C.accent : C.muted))
         pg := this.pages(), at := 0
         for i, v in pg
             if v = this.page
@@ -638,11 +699,11 @@ class DamageMeter {
         DamageMeter.Look(this.nextBtn, "c" (at < pg.Length ? C.text : C.border))
         labels := inDetail ? ["Sources", "Targets"] : ["Dealt", "Taken"]
         for i, ch in this.chips {
-            on := inDetail ? (i = 1) = (this.detailKind = "src") : (i = 1) = (this.mode = "dealt")
+            on := inDetail ? !inMap && (i = 1) = (this.detailKind = "src") : (i = 1) = (this.mode = "dealt")
             DamageMeter.SetText(ch, labels[i])
             DamageMeter.Look(ch, "+Background" (on ? C.navOn : C.chip) " c" (on ? C.accent : C.muted))
         }
-        DamageMeter.SetText(this.empty, inDetail ? "No breakdown (an older game module)" : this.filter != "" ? "Nothing " (this.mode = "dealt" ? "on " : "from ") this.filterName " yet"
+        DamageMeter.SetText(this.empty, inMap ? "The map's meter has no damage yet" : inDetail ? "No breakdown (an older game module)" : this.filter != "" ? "Nothing " (this.mode = "dealt" ? "on " : "from ") this.filterName " yet"
             : this.mode = "dealt" ? "No damage yet" : "No damage taken yet")
         this.empty.Visible := !list.Length
         pc := inDetail ? DamageMeter.COLOURS[Mod(this.colours.Has(this.detail) ? this.colours[this.detail] : this.detail, 12) + 1] : ""
@@ -650,7 +711,7 @@ class DamageMeter {
             r := i <= list.Length ? list[i] : 0
             for ctl in [row.strip, row.name, row.dmg, row.share, row.bar]
                 ctl.Visible := !!r
-            row.dps.Visible := !!r && !inDetail, row.hits.Visible := row.max.Visible := !!r && inDetail
+            row.dps.Visible := !!r && !inDetail, row.hits.Visible := row.max.Visible := !!r && inDetail && !inMap
             if !r
                 continue
             colour := inDetail ? pc : DamageMeter.COLOURS[Mod(this.colours.Has(r.player) ? this.colours[r.player] : r.player, 12) + 1]
@@ -659,11 +720,11 @@ class DamageMeter {
                 row.strip.Redraw()
             }
             DamageMeter.SetText(row.name, r.name)
-            DamageMeter.SetText(row.dmg, DamageMeter.Short(r.dmg))
+            DamageMeter.SetText(row.dmg, (r.HasOwnProp("est") ? "≈" : "") DamageMeter.Short(r.dmg))
             DamageMeter.SetText(row.dps, DamageMeter.Short(r.dps) "/s")
             DamageMeter.SetText(row.hits, r.hits "×")
             DamageMeter.SetText(row.max, "max " DamageMeter.Short(r.max))
-            DamageMeter.SetText(row.share, Round(r.share * 100) "%")
+            DamageMeter.SetText(row.share, inMap ? Format("{:.1f}", r.share * 100) "%" : Round(r.share * 100) "%")
             row.bar.Move(, , Max(1, Round(barW * (top ? r.dmg / top : 0))))
             row.bar.Redraw()
         }
@@ -682,6 +743,7 @@ class DamageMeter {
         return !d ? "On · the game module is an older one: restart Warcraft III"
             : d.state = 3 ? "Refused: the game's damage isn't where 1.28f has it (see the log)"
             : d.state = 1 ? "On · counting (" this.feedHits " hits seen" (!this.gm.damageSelection() ? "; an older module: no Taken or breakdown" : "") (this.lost ? ", " this.lost " missed" : "") ")"
+                . (this.board ? " · the map's meter read (" this.board.skills.Length " sources)" : "")
             : "On · starting"
     }
 }

@@ -462,6 +462,30 @@ class GameModuleEngine {
             return 0
         return { unit: NumGet(v, Shm.dmSelUnit, "uint"), type: GameModuleEngine.Rawcode(NumGet(v, Shm.dmSelType, "uint")), owner: NumGet(v, Shm.dmSelOwner, "int") }
     }
+    ; the map's multiboard as shown (layout 55; read while the damage feed is on) -> { seq, state (0 none, 1 read, 3 refused),
+    ; rows, cols, title, cells: [[text, ...], ...] (the first 16 x 4) }; 0: no module, or an older one. since: the seq
+    ; last read: unchanged -> { seq, same: true } (nothing else read)
+    static MU_ROWS := 16, MU_COLS := 4, MU_CELL := 48
+    multiboard(since := -1) {
+        if !(v := this.live()) || NumGet(v, Shm.layout, "uint") < 55
+            return 0
+        if since >= 0 && NumGet(v, Shm.muSeq, "int") = since
+            return { seq: since, same: true }
+        loop 3 {                                    ; (read again if the module wrote meanwhile)
+            seq := NumGet(v, Shm.muSeq, "int")
+            out := { seq: seq, state: NumGet(v, Shm.muState, "uint"), rows: NumGet(v, Shm.muRows, "uint"), cols: NumGet(v, Shm.muCols, "uint"),
+                title: StrGet(v + Shm.muTitle, 63, "UTF-8"), cells: [] }
+            loop Min(out.rows, GameModuleEngine.MU_ROWS) {
+                r := A_Index - 1, row := []
+                loop Min(out.cols, GameModuleEngine.MU_COLS)
+                    row.Push(StrGet(v + Shm.muCell + GameModuleEngine.MU_CELL * (r * GameModuleEngine.MU_COLS + A_Index - 1), GameModuleEngine.MU_CELL - 1, "UTF-8"))
+                out.cells.Push(row)
+            }
+            if NumGet(v, Shm.muSeq, "int") = seq
+                break
+        }
+        return out
+    }
     ; the map's text lines after `since` (layout 33) -> { seq, lines: [] } (the last 8 at most; 0: older module)
     mapText(since) {
         if !(v := this.live()) || NumGet(v, Shm.layout, "uint") < 33
