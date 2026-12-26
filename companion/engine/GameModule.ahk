@@ -472,11 +472,11 @@ class GameModuleEngine {
         return out
     }
     ; the switch (layout 29), on while anyone wants the hits (who: the boss timers, or any other reader); false: no module, or an older one
+    static feedWants := Map()           ; who -> on (the checks clear and restore it)
     damageWanted(on, who := "feed") {
-        static wants := Map()
-        wants[who] := on
+        GameModuleEngine.feedWants[who] := on
         any := false
-        for , w in wants
+        for , w in GameModuleEngine.feedWants
             any := any || w
         if !(v := this.live()) || NumGet(v, Shm.layout, "uint") < 29
             return false

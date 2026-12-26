@@ -4711,13 +4711,15 @@ typedef void(__fastcall *UnitDamageFn)(void *, int, float *, BYTE *, DWORD, DWOR
 static const DWORD REC_WEAPON = 4, REC_FLAGS = 0xc, REC_AMOUNT = 0x10, REC_DMG_TYPE = 0x14, REC_ATK_TYPE = 0x20, RVA_OBJECT_NAME = 0x3782b0;
 typedef const char *(__fastcall *ObjectNameFn)(DWORD, DWORD);
 static void PlainName(const char *s, char *out, int n);
+static void SkillName(const char *s, char *out, int n);
 static bool g_dmHooked;
 static DWORD g_dmPend[32];              // types seen, not named yet (the game thread's: the hook and the pass both run there)
+static bool g_dmPendAb[32];             //   an ability's (its name cleaned of the editor's extras: SkillName)
 static int g_dmPendN;
 // name entry i: the first table, then the second (layout 34)
 static DWORD &NameId(LONG i) { return i < DM_TYPES ? g_shared->dmTypeId[i] : g_shared->dmTypeId2[i - DM_TYPES]; }
 static char *NameText(LONG i) { return i < DM_TYPES ? g_shared->dmTypeName[i] : g_shared->dmTypeName2[i - DM_TYPES]; }
-static void DamageType(DWORD id) {
+static void DamageType(DWORD id, bool ability = false) {
     if (!id)
         return;
     LONG n = g_shared->dmTypeN;
@@ -4728,7 +4730,7 @@ static void DamageType(DWORD id) {
         if (g_dmPend[i] == id)
             return;
     if (n + g_dmPendN < DM_NAMES && g_dmPendN < 32)
-        g_dmPend[g_dmPendN++] = id;
+        g_dmPendAb[g_dmPendN] = ability, g_dmPend[g_dmPendN++] = id;
 }
 // The ability a spell hit came from (layout 34). TWRPG's skills are the map's triggers: UnitDamageTarget
 // with the hero as the source and damage type universal for all, so the record can't tell them apart.
@@ -4737,11 +4739,11 @@ static void DamageType(DWORD id) {
 //     when it's 0: not asked then): its stack slot 6 the event id (+0x235fc0: [ctx + 6*16 + 0x98]
 //     entries at [+0x9c]), a spell event's (272-276, 289-293) data -> the ability's rawcode; else 0.
 //  2. Else (a timer's or a missile's damage later on): the source's ability whose cooldown started
-//     last, within 30 s: its ability chain ([unit+0x1dc], next [+0x24], as the hero buffs walk it),
+//     last, within 5 s: its ability chain ([unit+0x1dc], next [+0x24], as the hero buffs walk it),
 //     cooling = flags [+0x20] 0x200 without 0x400, the timer at +0xd0 (left vt+0x18, full vt+0x10),
 //     as the cooldowns read them. Kept for 100 ms per unit (a burst of hits). All reads.
 static const DWORD RVA_SPELL_ABILITY_ID = 0x235000, STATE_TRIGGER_CTX = 0x1c;
-static const float LAST_CAST_SECS = 30;
+static const float LAST_CAST_SECS = 5;     // (was 30: the user, 2026-12-26: damage credited to a skill not used)
 static DWORD SpellNow() {
     BYTE *state = *(BYTE **)(g_base + RVA_PLAYERS);
     if (!state || !*(DWORD *)(state + STATE_TRIGGER_CTX))
@@ -4936,7 +4938,7 @@ static void DamageSeen(BYTE *target, BYTE *rec, float dealt, const DmCause &c) {
     h.how = spell ? c.how : DMA_NONE;
     g_shared->dmRingAbility[n & (DM_RING - 1)] = ab;
     InterlockedExchange(&g_shared->dmRingSeq, n + 1);
-    DamageType(st), DamageType(tt), DamageType(ab);
+    DamageType(st), DamageType(tt), DamageType(ab, true);
     static int abLogs[6];
     static const char *const HOW[6] = { "not found", "the spell event it was dealt in", "the source's last cooldown", "the map timer it was dealt in, started in that spell",
                                         "dealt inside your own hit's damage: an on-hit effect", "dealt inside a hit on your unit: a reaction" };
@@ -4952,27 +4954,101 @@ static void DamageSeen(BYTE *target, BYTE *rec, float dealt, const DmCause &c) {
         logs++, Log("damage: player %d's unit %p dealt %.1f to player %d's %p (before armor %.1f, flags %lX, damage type %u, attack type %u, weapon %u)", from, src, dealt, to, target,
                     *(float *)(rec + REC_AMOUNT), fl, h.dmgType, h.atkType, h.weapon);
 }
-// on the game thread: the types seen since, named (GetUnitName's lookup)
+// A skill's name as the player sees it (the user, 2026-12-26: the meter showed the editor's names, extras and
+// all). The command card's buttons have it ([button+0x190] the button data, its name +0x2c as the pings read
+// it; its ability [+0x6d4], the rawcode [+0x34]): learned there while the feed is on, from any player's unit
+// selected (yours, an ally's on its card). A name already given gets a second entry, the companion keeps the
+// last. An ability never seen on a card keeps the object data's name, cleaned (SkillName).
+struct BtnName { DWORD id; char name[32]; BYTE given; };
+static BtnName g_btnNames[64];
+static int g_btnNext;
+static BtnName *ButtonName(DWORD id) {
+    for (auto &b : g_btnNames)
+        if (b.id == id)
+            return &b;
+    return nullptr;
+}
+static void AppendName(DWORD id, const char *name) {
+    LONG n = g_shared->dmTypeN;
+    if (n >= DM_NAMES)
+        return;
+    NameId(n) = id;
+    strncpy_s(NameText(n), 32, name, _TRUNCATE);
+    InterlockedExchange(&g_shared->dmTypeN, n + 1);
+}
+static void LearnButtons(BYTE *ui) {
+    static int logs;
+    for (DWORD slot = 0; slot < 12; slot++) {
+        BYTE *btn = SlotButton(ui, slot), *data = btn ? *(BYTE **)(btn + 0x190) : nullptr;
+        BYTE *ab = data && PageIs(data + DATA_ABILITY, READ) ? *(BYTE **)(data + DATA_ABILITY) : nullptr;
+        if (!ab || !PageIs(ab + 0x34, READ) || !PageIs(data + DATA_NAME, READ))
+            continue;
+        DWORD id = *(DWORD *)(ab + 0x34);
+        if ((id >> 24) < 'A' || (id >> 24) > 'z')
+            continue;
+        char name[32];
+        SkillName((const char *)(data + DATA_NAME), name, sizeof(name));
+        if (!name[0])
+            continue;
+        BtnName *b = ButtonName(id);
+        if (b && !strcmp(b->name, name))
+            continue;
+        if (!b)
+            b = &g_btnNames[g_btnNext], g_btnNext = (g_btnNext + 1) % 64;
+        b->id = id, b->given = 0;
+        strcpy_s(b->name, name);
+        if (logs < 12)
+            logs++, Log("damage: '%s' is '%s' on its button", IdText(id).s, name);
+    }
+    // a skill named before its button was seen: named again
+    LONG n = g_shared->dmTypeN;
+    for (auto &b : g_btnNames) {
+        if (!b.id || b.given)
+            continue;
+        for (LONG i = n - 1; i >= 0; i--)
+            if (NameId(i) == b.id) {
+                if (strcmp(NameText(i), b.name))
+                    AppendName(b.id, b.name);
+                b.given = 1;
+                break;
+            }
+    }
+}
+// on the game thread: the types seen since, named (GetUnitName's lookup; a skill: its button's name when seen)
 static void DamageTypesPass() {
     static int logs;
+    static DWORD learnAt;
+    DWORD now = GetTickCount();
+    if (g_shared->dmOn && now - learnAt >= 500 && g_shared->dmSelOwner >= 0 && g_shared->dmSelOwner <= 11) {
+        learnAt = now;
+        __try {
+            if (BYTE *ui = (BYTE *)GameUi())
+                LearnButtons(ui);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
     while (g_dmPendN > 0) {
-        DWORD id = g_dmPend[--g_dmPendN];
+        --g_dmPendN;
+        DWORD id = g_dmPend[g_dmPendN];
+        bool ability = g_dmPendAb[g_dmPendN];
         LONG n = g_shared->dmTypeN;
         if (n >= DM_NAMES)
             break;
         char name[32] = "";
-        __try {
-            const char *s = ((ObjectNameFn)(g_base + RVA_OBJECT_NAME))(id, 0);
-            if (s && strcmp(s, "Default string"))
-                PlainName(s, name, sizeof(name));
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            name[0] = 0;
-        }
-        NameId(n) = id;
-        memcpy(NameText(n), name, sizeof(name));
-        InterlockedExchange(&g_shared->dmTypeN, n + 1);
+        BtnName *b = ability ? ButtonName(id) : nullptr;
+        if (b)
+            strcpy_s(name, b->name), b->given = 1;
+        else
+            __try {
+                const char *s = ((ObjectNameFn)(g_base + RVA_OBJECT_NAME))(id, 0);
+                if (s && strcmp(s, "Default string"))
+                    (ability ? SkillName : PlainName)(s, name, sizeof(name));
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                name[0] = 0;
+            }
+        AppendName(id, name);
         if (logs < 10)
-            logs++, Log("damage: '%s' (a unit type or an ability) is named '%s'", IdText(id).s, name);
+            logs++, Log("damage: '%s' (%s) is named '%s'%s", IdText(id).s, ability ? "an ability" : "a unit type", name, b ? " (its button)" : "");
     }
 }
 static void __fastcall UnitDamage(void *target, int edx, float *dealt, BYTE *rec, DWORD a3, DWORD a4) {
@@ -5073,6 +5149,39 @@ static void PlainName(const char *s, char *out, int n) {
     while (o && out[o - 1] == ' ')
         o--;
     out[o] = 0;
+}
+// An ability's name without what the editor's object names carry (the user, 2026-12-26): the level and the hotkey a
+// button's title has ("Holy Light - [Level 2]", "Fire Bolt (Q)"), a trailing note in brackets ("Nova (Hero)",
+// "Strike [dummy]") and the word dummy; "" stays "" (a name of only that keeps itself)
+static bool WordAt(const char *s, const char *w) { return !_strnicmp(s, w, strlen(w)); }
+static void SkillName(const char *s, char *out, int n) {
+    char t[64];
+    PlainName(s, t, sizeof(t));
+    char keep[64];
+    strcpy_s(keep, t);
+    for (char *p = t; *p; p++)                  // " - [Level 2]", " [Level 2]", " (Level 2)", " - Level 2", " Lv. 2"
+        if (p > t && p[-1] == ' ' && (WordAt(p, "- [level") || WordAt(p, "[level") || WordAt(p, "(level") || WordAt(p, "- level") || WordAt(p, "[lv") || WordAt(p, "(lv") || WordAt(p, "lv.") || WordAt(p, "- lv"))) {
+            p[-1] = 0;
+            break;
+        }
+    for (bool cut = true; cut;) {
+        cut = false;
+        size_t L = strlen(t);
+        while (L && (t[L - 1] == ' ' || t[L - 1] == '-' || t[L - 1] == ':'))
+            t[--L] = 0;
+        if (L && (t[L - 1] == ')' || t[L - 1] == ']')) {    // a trailing (note) / [note]
+            char open = t[L - 1] == ')' ? '(' : '[';
+            char *o = strrchr(t, open);
+            if (o && o > t)
+                *o = 0, cut = true;
+        } else if (L > 6 && !_stricmp(t + L - 6, " dummy"))
+            t[L - 6] = 0, cut = true;
+    }
+    if (WordAt(t, "dummy ") && t[6])
+        memmove(t, t + 6, strlen(t + 6) + 1);
+    if (!t[0])
+        strcpy_s(t, keep);
+    strncpy_s(out, n, t, _TRUNCATE);
 }
 // The players' names, as GetPlayerName reads them now (every 2 s while on): the map renames players
 // with SetPlayerName (+0x246550 writes the same string), as its -convert does (you take a save's
@@ -7553,7 +7662,7 @@ static const DWORD RVA_SPELL_EFFECT = 0x6b0fc0;
 static const DWORD BC_SITES[3] = { 0x42cd27, 0x43f4a4, 0x595a76 };
 typedef void(__fastcall *SpellEffectFn)(void *, int, void *);
 static bool g_bcHooked, g_bcBad;
-static void DamageType(DWORD id);
+static void DamageType(DWORD id, bool ability);
 static void BossCastSeen(BYTE *unit, BYTE *ability) {
     if (!IsUnit(unit) || !ability)
         return;
@@ -7573,7 +7682,7 @@ static void BossCastSeen(BYTE *unit, BYTE *ability) {
     c.at = GetTickCount(), c.unit = (DWORD)unit, c.unitType = *(DWORD *)(unit + 0x30), c.ability = id;
     c.hp = hp == hp ? hp : 0, c.hpMax = mx, c.owner = (BYTE)owner;
     InterlockedExchange(&g_shared->bcSeq, n + 1);
-    DamageType(c.unitType), DamageType(id);         // named on the game thread, as the feed's
+    DamageType(c.unitType), DamageType(id, true);         // named on the game thread, as the feed's
     static int logs;
     if (logs < 5) {
         char rtti[48] = "";

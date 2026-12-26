@@ -63,7 +63,6 @@ Wc3PlannedText(tab, ver) {
 class Extensions {
     static onStart := []
     static wc3Features := []
-    static pinnedType := (*) => ""          ; a unit type the boss timers always time ("" none)
     static updates := []                    ; updates of their own: { ready(), start(), apply() } (start / apply -> a restart wanted)
 }
 
@@ -73,7 +72,7 @@ class Extensions {
 ; opts(d) (rows added to the feature's standard Options window, see Opt*)
 ; or window() (a window of its own).
 Wc3Features() {
-    global gameModule, timersHud, quickcast, gameCmds, buffWatch, healthBars, gameDisplay, bnetLogin
+    global gameModule, timersHud, quickcast, gameCmds, buffWatch, healthBars, gameDisplay, bnetLogin, dmgMeter
     static list := 0
     if list
         return list
@@ -208,6 +207,17 @@ Wc3Features() {
                 OptNote(d, "Hold Ctrl and press an ability's or item's key to ping it: your key from the Remap page, or the game's."),
                 OptKeySet(d, "Ping All CDs", (*) => timersHud.pingAllKey, (k) => timersHud.setPingAllKey(k)),
                 OptNote(d, "One line with every ability and item on cooldown.")) },
+        { tab: "combat", title: "Damage Meter", badge: "1.28f", wip: true,
+            desc: "Damage dealt and taken per player, fight and game; click a row for its sources.",
+            on: (*) => dmgMeter.enabled, set: (v) => dmgMeter.setEnabled(v), status: (*) => dmgMeter.statusText(),
+            opts: (d) => (OptSlider(d, "Rows", (*) => dmgMeter.rowCount, (v) => dmgMeter.setRows(v), 3, 12, 1),
+                OptSlider(d, "Fight ends", (*) => dmgMeter.idleSecs, (v) => dmgMeter.setIdle(v), 1, 30, 0.5, SecsText),
+                OptNote(d, "After this long with no damage a fight is over: its numbers stay until the next one starts."),
+                OptSlider(d, "Opacity", (*) => dmgMeter.opacity, (v) => dmgMeter.setOpacity(v), 30, 100, 1),
+                OptNote(d, "On the meter: Dealt | Taken; ‹ › the last 5 fights and the whole game; a row clicked: its sources (attacks, each skill by name, its timers' hits too: ~ when it was a guess from the last cooldown; on-hit and when-hit effects) or targets; the pin: only the selected unit (a boss); the bubble: the top 5 into the chat."),
+                OptDivider(d),
+                OptButtons(d, [["Show the meter", (*) => (dmgMeter.setHidden(false), RefreshWc3())], ["Show a sample", (*) => dmgMeter.setSample(true)], ["Hide the sample", (*) => dmgMeter.setSample(false)], ["Reset", (*) => (dmgMeter.reset(), dmgMeter.tick())]]),
+                OptNote(d, "Its ✕ hides it (it keeps counting); Show the meter brings it back. The sample is made-up players fighting: drag the meter where you want it, an edge or corner to size it.")) },
         { tab: "combat", title: "Boss Timers", badge: "1.28f", wip: true,
             desc: "Learns each boss's spells over your attempts and counts down to the next ones.",
             on: (*) => bossBars.enabled, set: (v) => bossBars.setEnabled(v), status: (*) => bossBars.statusText(),

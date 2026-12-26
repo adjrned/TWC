@@ -45,6 +45,7 @@ Thread("Interrupt", 0)
 #Include ui\WindowScale.ahk
 #Include ui\TimerHud.ahk
 #Include ui\BossTimers.ahk
+#Include ui\DamageMeter.ahk
 #Include ui\Wc3Page.ahk
 #Include ui\ModuleCheck.ahk
 #Include ui\OverlayPanel.ahk
@@ -102,7 +103,7 @@ global toastGui := 0, toastText := 0   ; the themed toast (Toast)
 global freezeDepth := 0                 ; Freeze/Thaw nesting
 
 ; ---- globals ---------------------------------------------------------------
-global version := "1.4.0-beta.10"
+global version := "1.4.0-beta.11"
 global buildCommit := ""       ; filled in by build.ps1 for the exe (the commit it was built from)
 ; toolEnabled: the manual pause (hold Esc); chatting: WC3 chat is open; inGame: in a
 ; game, not a menu. Remaps and macros are live while the tool is on, in a
@@ -188,6 +189,7 @@ gameDisplay := GameDisplayEngine(gameModule)
 bnetLogin := BattleNetLoginEngine(gameModule)
 hudCapture := HudCaptureEngine(quickcast, timersHud)
 bossBars := BossTimers(gameModule)
+dmgMeter := DamageMeter(gameModule)
 stuckKeys := StuckKeysEngine()
 stuckKeys.lastKeyAt := () => remap.lastNew.at
 for fn in Extensions.onStart                ; parts loaded besides (their engines), now that the others are

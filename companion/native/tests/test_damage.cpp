@@ -137,8 +137,8 @@ int main() {
     bool byEvent = sh.dmRingAbility[r1 & (DM_RING - 1)] == 'A0FB' && sh.dmRing[r1 & (DM_RING - 1)].how == DMA_EVENT;
     static BYTE abl[2][0x200];
     BYTE *tv[2] = { img + 0xa71000, img + 0xa71100 };       // the cooldown timers' vtables (in the image)
-    FloatGetter(img + 0x602000, 5), FloatGetter(img + 0x602100, 10), FloatGetter(img + 0x602200, 9);
-    *(DWORD *)(tv[0] + 0x18) = (DWORD)(img + 0x602000), *(DWORD *)(tv[0] + 0x10) = (DWORD)(img + 0x602100);     // 5 of 10 left: cast 5 s ago
+    FloatGetter(img + 0x602000, 6), FloatGetter(img + 0x602100, 10), FloatGetter(img + 0x602200, 9);
+    *(DWORD *)(tv[0] + 0x18) = (DWORD)(img + 0x602000), *(DWORD *)(tv[0] + 0x10) = (DWORD)(img + 0x602100);     // 6 of 10 left: cast 4 s ago
     *(DWORD *)(tv[1] + 0x18) = (DWORD)(img + 0x602200), *(DWORD *)(tv[1] + 0x10) = (DWORD)(img + 0x602100);     // 9 of 10: 1 s ago
     for (int i = 0; i < 2; i++) {
         *(DWORD *)abl[i] = (DWORD)(img + 0xa72000), *(DWORD *)(abl[i] + 0x20) = 0x200, *(DWORD *)(abl[i] + 0x34) = i ? 'A002' : 'A001';
@@ -162,7 +162,7 @@ int main() {
     Hit(2, 0, 100);
     bool noCtx = sh.dmRingAbility[(r1 + 4) & (DM_RING - 1)] == 0;
     g_fakeSpell = 0, ((DWORD *)(units[0] + UNIT_ABILITIES))[0] = ((DWORD *)(units[0] + UNIT_ABILITIES))[1] = 0xFFFFFFFF;
-    CHECK(byEvent && byCd && cd2 && none && noCtx, "a spell hit's ability: the spell event's ('A0FB'), else the cooldown started last ('A002' 1 s ago over 'A001' 5 s), a finished one skipped, none: 0; no trigger context: not asked");
+    CHECK(byEvent && byCd && cd2 && none && noCtx, "a spell hit's ability: the spell event's ('A0FB'), else the cooldown started last ('A002' 1 s ago over 'A001' 4 s; within 5 s only), a finished one skipped, none: 0; no trigger context: not asked");
     // a hit dealt inside another's damage (the map's damage triggers run there): units 0 / 1 player 2's, 2 player 5's
     *(DWORD *)(state + STATE_TRIGGER_CTX) = 1;
     auto at = [&](LONG k) -> DmHit & { return sh.dmRing[k & (DM_RING - 1)]; };
@@ -216,6 +216,50 @@ int main() {
           "unit types named once each: 'Hpal' -> 'Paladin' (codes out), no name -> ''");
     LONG tn = sh.dmTypeN; Hit(2, 0, 10); DamageTypesPass();
     CHECK(sh.dmTypeN == tn, "a type already named isn't asked again");
+    // a skill's name without the editor's extras (the user, 2026-12-26)
+    {
+        struct { const char *in, *out; } cases[] = {
+            { "Holy |cffffcc00L|right - [|cffffcc00Level 2|r]", "Holy Light" }, { "Fire Bolt (Q)", "Fire Bolt" }, { "Nova (Hero) [dummy]", "Nova" },
+            { "Lightning Strike Dummy", "Lightning Strike" }, { "Dummy Discharge", "Discharge" }, { "Chain Lightning", "Chain Lightning" },
+            { "Blink - Level 3", "Blink" }, { "(dummy)", "(dummy)" }, { "Omnislash Lv. 4", "Omnislash" }, { "", "" } };
+        bool all = true;
+        for (auto &c : cases) {
+            char o[32];
+            SkillName(c.in, o, sizeof(o));
+            if (strcmp(o, c.out))
+                all = false, printf("      '%s' -> '%s', wanted '%s'\n", c.in, o, c.out);
+        }
+        CHECK(all, "skill names: the level, hotkey, a bracketed note and 'dummy' taken off ('Holy Light - [Level 2]' -> 'Holy Light')");
+    }
+    // ...and as its button on the command card says it: learned while the feed is on, a name given before named again
+    {
+        struct ObjNames { static const char *__fastcall Of(DWORD id, DWORD) { return id == 'A00F' ? "Frost Nova (Hero)" : id == 'A00G' ? "Arcane Bolt [dummy]" : "Default string"; } };
+        Jmp(img + RVA_OBJECT_NAME, (void *)ObjNames::Of);
+        static BYTE ui[0x500], card[0x200], rowT[16], btn[2][0x300], data[2][0x800], ab[2][0x100];
+        static BYTE *btns[2] = { btn[0], btn[1] };
+        DWORD oldProt;
+        VirtualProtect(img + 0xab0000, 0x1000, PAGE_READWRITE, &oldProt);     // (a vtable: in the image, not code)
+        *(DWORD *)card = (DWORD)(img + 0xab0000);
+        *(BYTE **)(ui + 0x3c8) = card, *(int *)(card + 0x124) = 1, *(int *)(card + 0x128) = 2;
+        *(BYTE **)(card + 0x154) = rowT, *(DWORD *)(rowT + 4) = 2, *(BYTE ***)(rowT + 8) = btns;
+        for (int i = 0; i < 2; i++)
+            *(BYTE **)(btn[i] + 0x190) = data[i], *(BYTE **)(data[i] + DATA_ABILITY) = ab[i];
+        *(DWORD *)(ab[0] + 0x34) = 'A00F', strcpy_s((char *)data[0] + DATA_NAME, 64, "Frost Nova - [|cffffcc00Level 2|r]");
+        *(DWORD *)(ab[1] + 0x34) = 'A00E', strcpy_s((char *)data[1] + DATA_NAME, 64, "Ice Lance (|cffffcc00W|r)");
+        auto last = [&](DWORD id) -> const char * { for (LONG i = sh.dmTypeN - 1; i >= 0; i--) if (NameId(i) == id) return NameText(i); return nullptr; };
+        DamageType('A00F', true), DamageType('A00G', true), DamageTypesPass();
+        bool before = last('A00F') && !strcmp(last('A00F'), "Frost Nova") && last('A00G') && !strcmp(last('A00G'), "Arcane Bolt");
+        LONG n0 = sh.dmTypeN;
+        LearnButtons(ui);
+        bool same = sh.dmTypeN == n0 && ButtonName('A00E') && !strcmp(ButtonName('A00E')->name, "Ice Lance");      // Frost Nova's already right: nothing added
+        strcpy_s((char *)data[0] + DATA_NAME, 64, "Frozen Nova");
+        LearnButtons(ui);
+        bool renamed = sh.dmTypeN == n0 + 1 && !strcmp(last('A00F'), "Frozen Nova");
+        DamageType('A00E', true), DamageTypesPass();
+        bool fromBtn = last('A00E') && !strcmp(last('A00E'), "Ice Lance");
+        CHECK(before && same && renamed && fromBtn, "skills named by their buttons: one seen first named from it; one named before named again (once, only when it differs); the object data's cleaned otherwise");
+        Jmp(img + RVA_OBJECT_NAME, (void *)Names::Of);
+    }
     // your selection's active unit
     static BYTE selObj[0x200];
     *(BYTE **)(pl[2] + SEL_PLAYER_SELECTION) = selObj, *(BYTE **)(selObj + SEL_ACTIVE) = units[0];
