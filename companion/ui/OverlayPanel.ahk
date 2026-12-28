@@ -486,7 +486,7 @@ class OverlayPanel {
         }
         if msg = "ready" {
             this.ready := true
-            this.post({ type: "version", version: this.updater.localVersion() })
+            this.post({ type: "version", version: this.updater.localVersion(), pickfile: 1 })   ; pickfile: see pickFile
             for m in this.pending
                 this.post(m)
             this.pending := []
@@ -497,7 +497,30 @@ class OverlayPanel {
             SetTimer(() => this.runUpdate(true), -10)
         } else if InStr(msg, "open|") = 1 {
             this.openExternal(SubStr(msg, 6))
+        } else if msg = "pickfile" {
+            SetTimer(() => this.pickFile(), -10)
         }
+    }
+
+    ; the tracker's "choose a save file", shown by the companion: WebView2's own picker opened
+    ; nothing in the overlay (Elu's report and the user's, 2026-12-28; the companion runs as
+    ; administrator, and a WebView2 page outside it opened its picker fine). Answers { type: "file" }
+    ; with name + text, cancelled, or error. Starts in the loader's save folder.
+    pickFile() {
+        dir := ""
+        try dir := loader.folder
+        try {
+            this.gui.Opt("+OwnDialogs")
+            path := FileSelect(1, dir, "Choose a TWRPG save file", "Save files (*.txt)")
+            if path = ""
+                return this.post({ type: "file", cancelled: 1 })
+            text := FileRead(path, "UTF-8")
+        } catch as e {
+            try DebugLog("overlay: the file picker failed: " e.Message)
+            return this.post({ type: "file", error: e.Message })
+        }
+        SplitPath(path, &name)
+        this.post({ type: "file", name: name, text: text })
     }
 
     post(obj) {
@@ -601,5 +624,8 @@ JsonStr(s) {
     s := StrReplace(s, "`n", "\n")
     s := StrReplace(s, "`r", "\r")
     s := StrReplace(s, "`t", "\t")
+    loop 31                                     ; any other control character (a save file's text goes through here)
+        if InStr(s, Chr(A_Index))
+            s := StrReplace(s, Chr(A_Index), Format("\u{:04x}", A_Index))
     return '"' s '"'
 }
