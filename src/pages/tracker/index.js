@@ -496,17 +496,29 @@ async function chooseFile(opts = {}) {
       });
       const file = await handle.getFile();
       await ingest(await file.text(), { ...opts, fileName: file.name, handle });
+      return;
     } catch (err) {
-      if (err.name !== 'AbortError') setFileStatus(t('trk.st.openFailed'));
+      if (err.name === 'AbortError') return;
+      // blocked or unsupported here (some browsers ship the API turned off): the plain picker instead
     }
-    return;
   }
+  // An input kept in the page: a detached one can be collected before its change event
+  // fires (a user's report, 2026-12-28: Update save did nothing; dropping a file worked).
+  document.getElementById('trkFilePick')?.remove();
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = '.txt';
-  input.onchange = async () => {
-    if (input.files.length) await ingest(await input.files[0].text(), { ...opts, fileName: input.files[0].name });
-  };
+  input.id = 'trkFilePick';
+  input.hidden = true;
+  document.body.appendChild(input);
+  input.addEventListener('change', async () => {
+    const file = input.files[0];
+    input.remove();
+    if (!file) return;
+    try { await ingest(await file.text(), { ...opts, fileName: file.name }); }
+    catch (e) { setFileStatus(t('trk.st.openFailed')); }
+  });
+  input.addEventListener('cancel', () => input.remove());
   input.click();
 }
 
