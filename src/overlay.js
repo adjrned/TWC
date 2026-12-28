@@ -23,6 +23,17 @@ const send = msg => host?.postMessage(msg);
 let bars = [];
 let updateState = 'idle';
 
+// The companion shows the tracker's file picker itself when it says it can ({ type: 'version', pickfile }):
+// WebView2's own opened nothing in the overlay (2026-12-28).
+let hostPicks = false;
+let pickWaiter = null;
+export const hostCanPickFile = () => inOverlay && hostPicks;
+// resolves to { name, text }, { cancelled }, or { error }
+export function hostPickFile() {
+  pickWaiter?.({ cancelled: 1 });
+  return new Promise(resolve => { pickWaiter = resolve; send('pickfile'); });
+}
+
 function renderBars(info = {}) {
   const label = {
     idle: t('overlay.check'),
@@ -44,7 +55,8 @@ function renderBars(info = {}) {
 
 function onHostMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
-  if (msg.type === 'version') renderBars({ version: msg.version });
+  if (msg.type === 'version') { renderBars({ version: msg.version }); hostPicks = !!msg.pickfile; }
+  if (msg.type === 'file') { const done = pickWaiter; pickWaiter = null; done?.(msg); }
   if (msg.type === 'update') {
     updateState = msg.state;
     renderBars(msg);

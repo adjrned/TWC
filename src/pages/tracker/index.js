@@ -14,6 +14,7 @@ import {
   deleteProfileState, migrateToProfiles, addCodeToProfileState,
 } from './storage.js';
 import { buildItemMap, buildOwnedMap, buildRecipeTree, buildComprehensiveData, flattenTracked, isExcluded } from './tree.js';
+import { hostCanPickFile, hostPickFile } from '../../overlay.js';
 import { supportsFileHandles, pickFile, storeFileHandle, getFileHandle, removeFileHandle, readFileFromHandle } from './filehandle.js';
 
 let itemData = null;
@@ -187,7 +188,7 @@ function renderCharacter(save) {
   if (!save) return renderUploadZone(false);
   const profile = activeProfile();
   const linked = profile?.linkedFileName;
-  const canLink = supportsFileHandles() && !linked;
+  const canLink = supportsFileHandles() && !hostCanPickFile() && !linked;   // linking needs the browser's picker
   const sections = SECTION_ORDER.map(name => {
     const items = save.sections[name];
     if (!items?.length) return '';
@@ -489,6 +490,13 @@ async function ingest(text, { fileName = '', handle = null, newProfile = false }
 }
 
 async function chooseFile(opts = {}) {
+  if (hostCanPickFile()) {
+    // the overlay: the companion's own file dialog (WebView2's opened nothing there)
+    const r = await hostPickFile();
+    if (r.error) setFileStatus(t('trk.st.openFailed'));
+    else if (!r.cancelled && typeof r.text === 'string') await ingest(r.text, { ...opts, fileName: r.name || '' });
+    return;
+  }
   if (supportsFileHandles()) {
     try {
       const [handle] = await window.showOpenFilePicker({
