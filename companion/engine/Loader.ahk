@@ -675,9 +675,11 @@ class LoaderEngine {
         best := "", bestScore := 0, bestNum := -1, bestKey := ""
         for f in files {
             n := LoaderEngine.TwrpgName(StrReplace(f.name, ".txt", ""))
-            score := n == q ? 3 : SubStr(n, 1, StrLen(q)) == q ? 2 : InStr(n, q) ? 1 : 0
-            if f.series && LoaderEngine.TwrpgName(f.series.stem) == q
-                score := 3                                  ; "-l knight" = the series
+            ; a file of exactly that name wins over its series (the user, 2026-12-28: -l lm after
+            ; "-save lm" loaded lm#3, the series' newest, not lm itself)
+            score := n == q ? 4 : SubStr(n, 1, StrLen(q)) == q ? 2 : InStr(n, q) ? 1 : 0
+            if score < 3 && f.series && LoaderEngine.TwrpgName(f.series.stem) == q
+                score := 3                                  ; "-l knight" = the series (no knight.txt)
             if !score || (f.hidden && score < 3)        ; ignored: only by its exact name
                 continue
             score := score * 10 + (pins.Has(f.key) ? 5 : 0) + (f.hidden ? 0 : 1)
